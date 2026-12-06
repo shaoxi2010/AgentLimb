@@ -24,6 +24,7 @@ const EXPLICIT_CLIENT_NAME = !!process.env.AGENTLIMB_CLIENT_NAME;
 
 let bridge;
 let starting;
+let mcpInitialized = false;
 async function startBridge(clientInfo) {
   const name = EXPLICIT_CLIENT_NAME ? CLIENT_NAME : String(clientInfo?.name || CLIENT_NAME).trim() || CLIENT_NAME;
   bridge = createBridge({
@@ -31,6 +32,10 @@ async function startBridge(clientInfo) {
     clientName: name,
     clientKind: CLIENT_KIND,
     onLog: (level, message) => {
+      if (!mcpInitialized) {
+        console.error(`[agentlimb] ${message}`);
+        return;
+      }
       notify('notifications/message', { level, logger: 'agentlimb', data: message });
     },
     onAuthorized: ({ client, at, status }) => {
@@ -161,6 +166,7 @@ async function handleRequest(request) {  if (!request || request.jsonrpc !== '2.
         serverInfo: { name: 'agentlimb', version: `${APP_VERSION}-${APP_BUILD}` },
         instructions: buildInstructions(),
       });
+      mcpInitialized = true;
       return;
 
     case 'notifications/initialized':

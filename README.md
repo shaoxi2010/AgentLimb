@@ -4,6 +4,7 @@
 [![Chrome Web Store](https://img.shields.io/badge/Chrome%20Web%20Store-5.0%E2%98%85%20%C2%B7%20560%2B%20users-4285F4?style=flat-square&logo=googlechrome&logoColor=white)](https://chromewebstore.google.com/detail/agentlimb/hldldfepjhljhbcneojddjkkodkjglof)
 [![GitHub stars](https://img.shields.io/github/stars/hooosberg/AgentLimb?style=flat-square)](https://github.com/hooosberg/AgentLimb/stargazers)
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux-555?style=flat-square)](#quick-start)
+[![hooosberg/AgentLimb MCP server](https://glama.ai/mcp/servers/hooosberg/AgentLimb/badges/score.svg)](https://glama.ai/mcp/servers/hooosberg/AgentLimb)
 
 **English** · [简体中文](./README.zh-CN.md)
 
@@ -211,12 +212,19 @@ tests/                         Node's native test runner, including end-to-end p
 
 > **Optional Companion — Cross-Session Browser "Muscle Memory" ([SOP.md](https://github.com/hooosberg/SOP.md) · [Whitepaper](https://hooosberg.com/sop/))**: AgentLimb and `SOP.md` are completely decoupled and usable independently, yet work even better together. AgentLimb stays lean as your AI's browser hands; pairing it with `SOP.md` adds plain-text DAG workflows, resumable checkpoints, and cross-session rate-limit/pitfall memory (`trails.log`) so recurring multi-step browser tasks run far more reliably without re-explaining steps every session.
 
+## MCP Registry & Quality Score
+
+[![AgentLimb MCP server](https://glama.ai/mcp/servers/hooosberg/AgentLimb/badges/card.svg)](https://glama.ai/mcp/servers/hooosberg/AgentLimb)
+
+Browse AgentLimb's exposed MCP tool definitions, inspect its quality score, or test the server online with [MCP Inspector](https://glama.ai/mcp/inspector) on the [Glama MCP Server Listing](https://glama.ai/mcp/servers/hooosberg/AgentLimb).
+
 ## Links
 
 | | |
 |---|---|
 | Official Website | https://agentlimb.com/ |
 | GitHub | https://github.com/hooosberg/AgentLimb |
+| Glama MCP Registry | https://glama.ai/mcp/servers/hooosberg/AgentLimb |
 | Companion Workflow Spec (`SOP.md`) | https://hooosberg.com/sop/ · https://github.com/hooosberg/SOP.md |
 | Blog & Products (Hooosberg) | https://hooosberg.com/en/apps/agentlimb/ · https://hooosberg.com/en/apps/ |
 
