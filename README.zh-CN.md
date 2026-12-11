@@ -7,7 +7,7 @@
 
 [English](./README.md) · **简体中文**
 
-**[Chrome 应用商店一键安装 (5.0★)](https://chromewebstore.google.com/detail/agentlimb/hldldfepjhljhbcneojddjkkodkjglof)** · **[独立官网](https://agentlimb.com/)** · [离线压缩包](https://github.com/hooosberg/AgentLimb/releases/latest) · [博客详情与中文教程](https://hooosberg.com/apps/agentlimb/)
+**[Chrome 应用商店一键安装 (5.0★)](https://chromewebstore.google.com/detail/agentlimb/hldldfepjhljhbcneojddjkkodkjglof)** · **[独立官网](https://agentlimb.com/)** · [离线压缩包](https://github.com/hooosberg/AgentLimb/releases/latest) · [中文教程与配置文档](https://hooosberg.com/apps/agentlimb/) · [B 站实战课（¥549 三课合集）](https://hooosberg.com/courses/)
 
 当前版本：**v0.9.0 / l23** · **标准 MIT 开源协议（个人与商业均可免费使用）**（变更记录见 [CHANGELOG.md](./CHANGELOG.md)）。
 
@@ -36,7 +36,7 @@
 | **通用 AI 客户端适配** | **全兼容（对话 Agent + IDE 均可）** | 全兼容 | 部分绑定特定 IDE |
 
 **复制提示词即完成首次授权，之后可自动重连。** 智能体软件里的 MCP 启用/信任仍由该软件处理；复制打开的 30 分钟窗口内，第一个连上来的 AI 自动受信，全程没有确认页也没有配对码。侧边栏没连接时提供接入提示，连接后变成聊天窗。
-侧边栏开不开，AI 都能干活——它会在自己的后台标签页里操作，不打扰你当前看的页面。
+侧边栏开不开，AI 都能干活，它会在自己的后台标签页里操作，不打扰你当前看的页面。
 
 ---
 
@@ -66,7 +66,7 @@ bash scripts/install.sh --client-name "WorkBuddy" --client-kind "workbuddy"
 安装器只负责安装宿主文件和打印 JSON，不会写入任何智能体软件配置。复制提示词打开的接入窗口 30 分钟有效、只授权一个 AI；窗口过期就再点一次复制，不需要改配置或重启。客户端配置格式、MCP 启用/信任入口由各软件决定；不要把通用 JSON 示例当成已启用。
 
 > **Windows 用户注意：插件目录必须解压到纯英文路径**（如 `C:\AgentLimb`）。
-> 路径含非 ASCII 字符——最常见的是中文用户名，如 `C:\Users\张三\Desktop`——会让 Chrome 拒绝加载，报
+> 路径含非 ASCII 字符（最常见的是中文用户名，如 `C:\Users\张三\Desktop`）会让 Chrome 拒绝加载，报
 > `Could not load javascript 'kernel/control/content/a11y-tree.js' for script.`
 > 含空格不影响；macOS / Linux 不受此限制。已在真实 Windows（Edge 155 / Chrome 156）实测确认。
 
@@ -131,7 +131,7 @@ npm test                         # 协议端到端测试（含模拟扩展）
   当前标签的截图 + 标题/URL + 正文摘录 + 可交互元素 ref，所以「这页讲什么」「帮我点这个」
   都不需要先截图或先报标签。Enter 发送、Shift+Enter 换行。
 - **AI 的回复回到同一个窗口**（`say` 工具），操作过程折叠成一行「执行了 N 步操作」，
-  点开才展开——聊天流不被日志淹没。
+  点开才展开，聊天流不被日志淹没。
 - **页面内的控制反馈**：辉光边框 + 幽灵光标，用户在哪个标签都能看到 AI 在动哪个标签。
 - **多客户端信任独立保留**：临时断线和 MCP 退出只标记离线；设置里的移除仅撤销所选客户端信任。
 - **单 controller 串行执行**：另一个已信任客户端不会因启动或握手自动抢控制。用户可在空闲时切换；忙碌时不强切。新配对客户端等待当前任务结束后接管。`ping` 只检查，不抢控制。
@@ -159,7 +159,7 @@ npm test                         # 协议端到端测试（含模拟扩展）
 `form_input` `upload_file` `navigate` `javascript_eval` `wait` `read_console_messages`
 `read_network_requests` `browser_batch` `say` `ping`
 
-目录定义在 `kernel/control/host/tools.js`，扩展和 MCP 宿主共用同一份——改一处，两端同步。
+目录定义在 `kernel/control/host/tools.js`，扩展和 MCP 宿主共用同一份，改一处两端同步。
 
 ## 多浏览器 / 多账号路由（Multi-browser routing）
 
@@ -214,7 +214,7 @@ tests/                         Node 原生 test runner，含端到端协议测�
 不再更新；旧版保留任务进度机制、HTTP 轮询桥接、
 12 语言 i18n 与 agentlimb.com 官网。
 
-> **可选黄金搭档 — 跨会话浏览器“肌肉记忆”（[SOP.md](https://github.com/hooosberg/SOP.md) · [技术白皮书](https://hooosberg.com/sop/)）**：AgentLimb 与 `SOP.md` 完全脱耦合、各自独立，但组合使用效果显著倍增。AgentLimb 专注做 AI 的真实浏览器双手；按需搭配 `SOP.md`，即可用纯文本 DAG 流程、断点续跑与衰减痕量记忆（`trails.log`）跨会话记住多步操作与平台避坑规律，大幅提升重复性网页任务的稳定性与复用率，无需每次对话重新教 AI。
+> **可选配合使用（[SOP.md](https://github.com/hooosberg/SOP.md) · [技术白皮书](https://hooosberg.com/sop/)）**：AgentLimb 与 `SOP.md` 互相独立、都能单独用。如果需要跨天跑多步网页任务，`SOP.md` 用纯文本保存步骤、断点和平台避坑记录（`trails.log`），下次不用重新教一遍流程。
 
 ## 链接
 
@@ -222,8 +222,9 @@ tests/                         Node 原生 test runner，含端到端协议测�
 |---|---|
 | 独立官网 | https://agentlimb.com/ |
 | GitHub | https://github.com/hooosberg/AgentLimb |
-| 黄金搭档流程记忆规范（`SOP.md`） | https://hooosberg.com/sop/ · https://github.com/hooosberg/SOP.md |
-| 博客详情与产品矩阵（湖森堡） | https://hooosberg.com/apps/agentlimb/ · https://hooosberg.com/apps/ |
+| 黄金搭档流程记忆规范（`SOP.md`） | https://github.com/hooosberg/SOP.md |
+| SOP.md 起步模板与实战笔记 | https://hooosberg.com/sop/ |
+| 中文教程与 B 站实战课（¥549 三课合集，桌面端微信/支付宝下单省 iOS 渠道税） | https://hooosberg.com/apps/agentlimb/ · https://hooosberg.com/courses/ |
+| Mac 原生配套工具 | [LeanTake 录屏](https://leantake.hooosberg.com/) · [NeedleVox 离线语音输入](https://needlevox.hooosberg.com/) |
 
-**觉得 AgentLimb 好用，就请去 GitHub 点个 ⭐ Star**——这是对独立开发最大的鼓励，
-也决定这个项目会不会继续更新：https://github.com/hooosberg/AgentLimb
+如果 AgentLimb 帮你的工作流省下了时间，欢迎在 GitHub 点个 Star：https://github.com/hooosberg/AgentLimb
