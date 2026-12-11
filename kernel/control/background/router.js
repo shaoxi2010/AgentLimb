@@ -43,7 +43,7 @@ for (let d = 0; d <= 9; d++) KEY_MAP[String(d)] = { key: String(d), code: `Digit
 
 const INJECTABLE = /^(https?|file):/i;
 
-export function createRouter({ debugger: dbg, indicator, marker = null }) {
+export function createRouter({ debugger: dbg, indicator, marker = null, pageMessageTimeoutMs = 8000 }) {
   /** Tabs currently being driven by an agent (for the in-page indicator). */
   const driving = new Set();
   /**
@@ -105,10 +105,23 @@ export function createRouter({ debugger: dbg, indicator, marker = null }) {
     }
   }
 
-  async function pageMessage(tab, message, timeoutMs = 8000) {
-    const response = await chrome.tabs.sendMessage(tab.id, message, { frameId: 0 });
-    if (!response) throw new Error('content script did not respond (page still loading?)');
-    return response;
+  async function pageMessage(tab, message, timeoutMs = pageMessageTimeoutMs) {
+    let timer;
+    try {
+      const response = await Promise.race([
+        chrome.tabs.sendMessage(tab.id, message, { frameId: 0 }),
+        new Promise((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`pageMessage(${message?.type || 'unknown'}) timed out after ${timeoutMs}ms on tab ${tab.id}`)),
+            timeoutMs,
+          );
+        }),
+      ]);
+      if (!response) throw new Error('content script did not respond (page still loading?)');
+      return response;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async function prepareForInput(tab, { showCursor = true } = {}) {
@@ -517,7 +530,7 @@ export function createRouter({ debugger: dbg, indicator, marker = null }) {
           ok: true,
           count: attachedFiles.length || files.length,
           files: attachedFiles.length ? attachedFiles : files.map((p) => ({ name: p.split(/[\\/]/).pop() || p })),
-          target: ref != null ? `ref=${ref}` : querySelector,
+          target: ref != null ? `ref=${String(ref).replace(/^\s*(?:ref\s*[:=]\s*|#)/i, '').trim()}` : querySelector,
         };
       } finally {
         if (objectId) {

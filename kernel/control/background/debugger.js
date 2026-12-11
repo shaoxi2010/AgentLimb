@@ -78,10 +78,13 @@ export function createDebuggerManager() {
       await rawAttach(tabId);
       e.attached = true;
       registerEventsOnce();
-      // Enable domains once per attach (cheap afterwards).
-      await send(tabId, 'Page.enable').catch(() => {});
-      await send(tabId, 'Runtime.enable').catch(() => {});
-      await send(tabId, 'Network.enable', { maxPostDataSize: 65536 }).catch(() => {});
+      // Enable domains once per attach in parallel with bounded timeouts so a slow
+      // tab doesn't stack 3x10s sequential stalls before the first action runs.
+      await Promise.all([
+        send(tabId, 'Page.enable', {}, 5000).catch(() => {}),
+        send(tabId, 'Runtime.enable', {}, 5000).catch(() => {}),
+        send(tabId, 'Network.enable', { maxPostDataSize: 65536 }, 5000).catch(() => {}),
+      ]);
     })().finally(() => {
       e.attaching = null;
     });

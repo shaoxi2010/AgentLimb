@@ -11,6 +11,16 @@
 
 ---
 
+## 0.9.1 / l24 — 2026-12-12
+
+**稳定性和容错升级：修复字符串 `ref="ref=N"` 误报、跨标签排队雪崩超时与多浏览器猜名诱导**
+
+- **兼容 `"ref=N"` / `"N"` 字符串引用并补全 `find` 穿透（`kernel/control/content/a11y-tree.js`）**：`resolveRef`、`formInput` 与 `tagFileInput` 统一通过 `normalizeRefKey` 剥离可选 `ref=`/`ref:`/`#` 前缀，杜绝 AI 照抄 `read_page` 输出时触发 `unknown ref ref=109` 误杀及报错双 `ref=`；`find` 同步支持穿透 open Shadow DOM 与同源 `iframe`（累计偏移坐标）。
+- **按标签分桶调度 & 解除 `tab_close`/`tabs_context`/`ping` 队头阻塞（`kernel/control/background/bridge-client.js`）**：将全局单一串行 `toolChain` 重构为按 `tab:${tabId}` / `tab:sticky` 独立隔离的执行队列；`ping`、`tabs_context` 与紧急止损 `tab_close` 不再排在卡死标签后干等 `65000ms`；同步改用按通道计数器管理 `operatingChannels`，消除并发完成时提前清锁问题。
+- **`pageMessage` 真实超时熔断 & 并发 CDP 域初始化（`router.js` · `debugger.js`）**：`pageMessage` 真正落地 `timeoutMs`（默认 `8000ms`）`Promise.race` 熔断，不再无视参数死等到外层 `65000ms`；`debugger.attach()` 并发启用 `Page`/`Runtime`/`Network` 三域（单域超时 `5000ms`），大幅压缩首次附着耗时。
+- **消除多浏览器猜名诱导（`host/mcp-server.mjs`）**：移除 `instructions` 中按邮箱前缀猜测 `browser` 名的示例，明确要求首次操作先无参调用 `tabs_context` 或 `ping` 获取真实 `id`/`label`。
+- **新增 5 项独立隔离回归测试（`tests/reliability-fixes.test.mjs`）**：全套 `112` 项单测全绿通过。
+
 ## 0.9.0 / l23 — 2026-12-03
 
 **新增原生文件上传模块 `upload_file`（CDP `DOM.setFileInputFiles`，无弹窗不抢焦点）**

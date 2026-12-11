@@ -304,19 +304,53 @@
   }
 
   // ── find ───────────────────────────────────────────────────────────────────
+  function collectDeepElements(root, selector, frameOffset, out) {
+    if (!root || !root.querySelectorAll) return;
+    if (selector) {
+      for (const el of root.querySelectorAll(selector)) {
+        out.push({ el, frameOffset });
+      }
+    } else {
+      for (const el of root.querySelectorAll('*')) {
+        out.push({ el, frameOffset });
+      }
+    }
+    for (const el of root.querySelectorAll('*')) {
+      if (el.shadowRoot) collectDeepElements(el.shadowRoot, selector, frameOffset, out);
+      if (el.tagName === 'IFRAME') {
+        try {
+          if (el.contentDocument) {
+            const doc = el.contentDocument;
+            const rootNode = selector ? doc : (doc.body || doc.documentElement);
+            if (rootNode) {
+              const rect = el.getBoundingClientRect();
+              collectDeepElements(rootNode, selector, {
+                x: (frameOffset ? frameOffset.x : 0) + rect.left,
+                y: (frameOffset ? frameOffset.y : 0) + rect.top,
+              }, out);
+            }
+          }
+        } catch (_) { /* cross-origin iframe */ }
+      }
+    }
+  }
+
   function findElements(options = {}) {
     const limit = Math.min(Number(options.limit) || 20, 50);
     const matches = [];
     let candidates = [];
     if (options.selector) {
       try {
-        candidates = Array.from(document.querySelectorAll(options.selector));
+        document.querySelectorAll(options.selector);
+        collectDeepElements(document, options.selector, { x: 0, y: 0 }, candidates);
       } catch (error) {
         return { ok: false, error: `bad selector: ${error.message}` };
       }
     } else if (options.query) {
       const q = String(options.query).toLowerCase();
-      candidates = Array.from(document.querySelectorAll('body *')).filter((el) => {
+      const rawCandidates = [];
+      collectDeepElements(document.body || document.documentElement, null, { x: 0, y: 0 }, rawCandidates);
+      candidates = rawCandidates.filter(({ el }) => {
         if (isHidden(el)) return false;
         const tag = el.tagName ? el.tagName.toLowerCase() : '';
         return directText(el).toLowerCase().includes(q)
@@ -330,26 +364,41 @@
       return { ok: false, error: 'find requires query or selector' };
     }
 
-    for (const el of candidates) {
+    for (const { el, frameOffset } of candidates) {
       if (matches.length >= limit) break;
       if (isHidden(el)) continue;
-      const ref = refFor(el, { x: 0, y: 0 });
+      const ref = refFor(el, frameOffset);
       const rect = el.getBoundingClientRect();
       matches.push({
         ref,
         role: roleOf(el),
         name: accessibleName(el),
         tag: el.tagName.toLowerCase(),
-        rect: { x: Math.round(rect.x), y: Math.round(rect.y), w: Math.round(rect.width), h: Math.round(rect.height) },
+        rect: {
+          x: Math.round(rect.x + (frameOffset ? frameOffset.x : 0)),
+          y: Math.round(rect.y + (frameOffset ? frameOffset.y : 0)),
+          w: Math.round(rect.width),
+          h: Math.round(rect.height),
+        },
       });
     }
     return { ok: true, matches, count: matches.length };
   }
 
   // ── ref resolution ─────────────────────────────────────────────────────────
+  function normalizeRefKey(rawRef) {
+    if (typeof rawRef === 'number') return Number.isFinite(rawRef) ? String(rawRef) : null;
+    if (typeof rawRef !== 'string') return null;
+    const trimmed = rawRef.trim();
+    if (!trimmed) return null;
+    const match = /^(?:ref\s*[:=]\s*|#)?(\d+)$/i.exec(trimmed);
+    return match ? match[1] : trimmed;
+  }
+
   async function resolveRef(ref) {
-    const entry = state.elementMap[ref];
-    if (!entry) return { ok: false, error: `unknown ref ${ref} — call read_page/find again` };
+    const key = normalizeRefKey(ref);
+    const entry = key ? state.elementMap[key] : null;
+    if (!entry) return { ok: false, error: `unknown ref ${key || ref} — call read_page/find again` };
     const { el, frameOffset } = entry;
     if (!el.isConnected) return { ok: false, error: 'element is no longer in the document' };
     el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
@@ -438,8 +487,9 @@
   async function formInput(options = {}) {
     let el = null;
     if (options.ref != null) {
-      const entry = state.elementMap[options.ref];
-      if (!entry) return { ok: false, error: `unknown ref ${options.ref}` };
+      const key = normalizeRefKey(options.ref);
+      const entry = key ? state.elementMap[key] : null;
+      if (!entry) return { ok: false, error: `unknown ref ${key || options.ref}` };
       el = entry.el;
     } else if (options.selector) {
       el = document.querySelector(options.selector);
@@ -510,12 +560,13 @@
     const token = String(options.token || '');
     if (!token) return { ok: false, error: 'tagFileInput requires token' };
     if (options.ref == null) return { ok: false, error: 'tagFileInput requires ref' };
-    const entry = state.elementMap[options.ref];
-    if (!entry) return { ok: false, error: `unknown ref ${options.ref} — call read_page/find again` };
+    const key = normalizeRefKey(options.ref);
+    const entry = key ? state.elementMap[key] : null;
+    if (!entry) return { ok: false, error: `unknown ref ${key || options.ref} — call read_page/find again` };
     const rawEl = entry.el;
     if (!rawEl || !rawEl.isConnected) return { ok: false, error: 'element is no longer in the document' };
     const target = resolveFileInputElement(rawEl);
-    if (!target) return { ok: false, error: `ref ${options.ref} is not an <input type="file"> element` };
+    if (!target) return { ok: false, error: `ref ${key || options.ref} is not an <input type="file"> element` };
     target.setAttribute('data-agentlimb-upload-target', token);
     return {
       ok: true,

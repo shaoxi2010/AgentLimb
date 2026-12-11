@@ -141,8 +141,9 @@ function buildInstructions() {
     '- Reply in the user\'s language.',
     '',
     'Multi-browser routing (when 2+ Chrome profiles are open):',
-    '- Every browser tool accepts an optional `browser` argument (profile label, email prefix, or profile ID shown in the side panel, e.g. `browser: "work"` or `browser: "Profile-a1b2c3"`). Single-browser users never need this parameter.',
-    '- When multiple Chrome profiles are connected, `ping` and `tabs_context` list all connected profiles (`id` and `label`). You can control multiple browsers simultaneously or sequentially by passing `browser` on each tool call.',
+    '- ALWAYS call `tabs_context` or `ping` with NO `browser` argument first to inspect the exact `id` and `label` of all connected authorized profiles.',
+    '- NEVER guess a `browser` name from email prefixes, usernames, or memory. Always pass the exact `label` or `id` returned by `tabs_context` / `ping`. Single-browser users never need this parameter.',
+    '- When multiple Chrome profiles are connected, you can control multiple browsers simultaneously or sequentially by passing `browser` on each tool call.',
     '- If multiple browsers are connected and the user\'s instruction does not specify which browser/account to operate, ask the user which browser profile they want you to use before taking action.',
   ];
   return lines.join('\n');

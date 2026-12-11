@@ -58,13 +58,15 @@ export function createBridgeClient({ onStatus, onToolCall, onAgentMessage, disco
   const taskChannels = new Set();
   /** Channels with a browser-driving tool literally in flight right now. */
   const operatingChannels = new Set();
+  const channelOperatingCounts = new Map();
   /** Timestamp when a channel in taskChannels finished its last in-flight tool. */
   const taskIdleAt = new Map();
   let sending = false;
   let stopRequest = null;
   let stopRequestedAt = 0;
   let connectionEpoch = 0;
-  let toolChain = Promise.resolve();
+  /** Per-tab/lane execution chains so a hung tab never blocks tab_close, ping, tabs_context, or other tabs. */
+  const toolLanes = new Map();
   let scanPromise;
   let discoveryTimer = null;
   let stopped = false;
@@ -290,7 +292,7 @@ export function createBridgeClient({ onStatus, onToolCall, onAgentMessage, disco
         && transcripts[other.id]?.length);
       if (sibling) transcripts[selectedId] = transcripts[sibling.id].slice();
     }
-    pendingReplyAt = null; stopRequest = null; stopRequestedAt = 0; sending = false; taskChannels.clear(); operatingChannels.clear(); taskIdleAt.clear();
+    pendingReplyAt = null; stopRequest = null; stopRequestedAt = 0; sending = false; taskChannels.clear(); operatingChannels.clear(); channelOperatingCounts.clear(); taskIdleAt.clear();
     chatLog.splice(0, chatLog.length, ...sanitizeChatRecords(transcripts[selectedId]));
     chrome.storage.local.set({ [STORAGE_KEYS.lastClient]: selectedId }).catch(() => {});
     broadcast();
@@ -335,7 +337,7 @@ export function createBridgeClient({ onStatus, onToolCall, onAgentMessage, disco
     // Whatever this channel was doing stops counting: a tool that was running
     // here can no longer report a result, so leaving it in the set would pin
     // the whole panel to "operating" forever.
-    taskChannels.delete(channel); operatingChannels.delete(channel); taskIdleAt.delete(channel);
+    taskChannels.delete(channel); operatingChannels.delete(channel); channelOperatingCounts.delete(channel); taskIdleAt.delete(channel);
     discardWaiting(channel, 'AI connection closed; queued action was not executed');
     if (channel.clientId) unauthorized.delete(channel.clientId);
     if (preferredNext === channel) preferredNext = null;
@@ -427,13 +429,25 @@ export function createBridgeClient({ onStatus, onToolCall, onAgentMessage, disco
     }
     broadcast();
   }
+  function laneKeyForTool(tool, args, tabId) {
+    if (tool === 'ping' || tool === 'tabs_context' || tool === 'tab_close') return null;
+    if (tool === 'tab_new') return '__tab_new__';
+    const targetTabId = tabId ?? args?.tabId;
+    return targetTabId != null ? `tab:${targetTabId}` : 'tab:sticky';
+  }
   function dispatchTool(frame, channel, deadline) {
     const { tool_use_id, tool, args, tabId } = frame;
     const epoch = connectionEpoch;
     const drivesBrowser = tool !== 'ping';
-    if (drivesBrowser) { taskChannels.add(channel); operatingChannels.add(channel); taskIdleAt.delete(channel); activeTools++; }
+    if (drivesBrowser) {
+      taskChannels.add(channel);
+      operatingChannels.add(channel);
+      channelOperatingCounts.set(channel, (channelOperatingCounts.get(channel) || 0) + 1);
+      taskIdleAt.delete(channel);
+      activeTools++;
+    }
     broadcast();
-    toolChain = toolChain.then(async () => {
+    const runTool = async () => {
       let result; let error;
       try {
         if (!live(channel) || !clients.get(channel.clientId)?.paired) throw new Error('browser connection changed');
@@ -444,12 +458,28 @@ export function createBridgeClient({ onStatus, onToolCall, onAgentMessage, disco
       const userMessages = epoch === connectionEpoch && activeChannel === channel ? drainUserMessages(channel.clientId) : [];
       await post({ t: WIRE.TOOL_RESULT, tool_use_id, ok: !error, result, error, userMessages }, channel).catch(() => {});
       if (drivesBrowser) {
-        operatingChannels.delete(channel);
-        activeTools--;
-        if (taskChannels.has(channel) && !operatingChannels.has(channel)) taskIdleAt.set(channel, Date.now());
+        const nextCount = Math.max(0, (channelOperatingCounts.get(channel) || 1) - 1);
+        if (nextCount === 0) {
+          channelOperatingCounts.delete(channel);
+          operatingChannels.delete(channel);
+          if (taskChannels.has(channel)) taskIdleAt.set(channel, Date.now());
+        } else {
+          channelOperatingCounts.set(channel, nextCount);
+        }
+        activeTools = Math.max(0, activeTools - 1);
       }
       drainWaiting(); chooseAvailable(); broadcast();
+    };
+    const laneKey = laneKeyForTool(tool, args, tabId);
+    if (!laneKey) {
+      void runTool();
+      return;
+    }
+    const prev = toolLanes.get(laneKey) || Promise.resolve();
+    const tail = prev.then(runTool, runTool).finally(() => {
+      if (toolLanes.get(laneKey) === tail) toolLanes.delete(laneKey);
     });
+    toolLanes.set(laneKey, tail);
   }
   async function handleFrame(frame, channel) {
     switch (frame.t) {
@@ -699,6 +729,7 @@ export function createBridgeClient({ onStatus, onToolCall, onAgentMessage, disco
       connectionEpoch++;
       taskChannels.clear();
       operatingChannels.clear();
+      channelOperatingCounts.clear();
       taskIdleAt.clear();
       sending = false;
       stopRequest = null;
