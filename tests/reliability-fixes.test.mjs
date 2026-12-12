@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 
 import { createRouter } from '../kernel/control/background/router.js';
+import { createTabOwnership } from '../kernel/control/background/tab-ownership.js';
 import { createBridgeClient } from '../kernel/control/background/bridge-client.js';
 import { createDebuggerManager } from '../kernel/control/background/debugger.js';
 import { BRIDGE_PORTS, STORAGE_KEYS, TEST_BRIDGE_PORTS, WIRE } from '../kernel/shared/constants.js';
@@ -246,7 +247,7 @@ test('router pageMessage enforces timeoutMs when content script hangs', async ()
     },
   };
   try {
-    const router = createRouter({ debugger: { status: () => ({}) }, pageMessageTimeoutMs: 60 });
+    const router = createRouter({ ownership: createTabOwnership({ enforce: false }), debugger: { status: () => ({}) }, pageMessageTimeoutMs: 60 });
     const started = Date.now();
     await assert.rejects(
       () => router.execute('read_page', { tabId: 1 }),
@@ -462,7 +463,7 @@ test('router wakes discarded tab via reload and retries transient Receiving end 
   };
 
   try {
-    const router = createRouter({ debugger: { status: () => ({}) }, pageMessageTimeoutMs: 3000 });
+    const router = createRouter({ ownership: createTabOwnership({ enforce: false }), debugger: { status: () => ({}) }, pageMessageTimeoutMs: 3000 });
     const res = await router.execute('read_page', { tabId: 10 });
     assert.equal(res.ok, true);
     assert.equal(reloadCount, 1, 'discarded tab must be woken via chrome.tabs.reload');
@@ -505,7 +506,7 @@ test('router navigate waits for real loading->complete instead of stale complete
   };
 
   try {
-    const router = createRouter({ debugger: { status: () => ({}) } });
+    const router = createRouter({ ownership: createTabOwnership({ enforce: false }), debugger: { status: () => ({}) } });
     const res = await router.execute('navigate', { tabId: 20, url: 'https://new.example/submit' });
     assert.equal(res.ok, true);
     assert.equal(newLoadFinished, true, 'navigate must wait until the new URL finishes loading');
@@ -535,7 +536,7 @@ test('router surfaces withheld Site access permission clearly instead of mislead
   };
 
   try {
-    const router = createRouter({ debugger: { status: () => ({}) }, pageMessageTimeoutMs: 3000 });
+    const router = createRouter({ ownership: createTabOwnership({ enforce: false }), debugger: { status: () => ({}) }, pageMessageTimeoutMs: 3000 });
     const ctx = await router.execute('tabs_context', {});
     assert.equal(ctx.siteAccessRestricted, true);
     assert.match(ctx.siteAccessHint, /On all sites/);
@@ -576,7 +577,7 @@ test('router detects Chrome On-click withholding_permissions on fresh tab_new ev
   };
 
   try {
-    const router = createRouter({ debugger: { status: () => ({}) }, pageMessageTimeoutMs: 5000 });
+    const router = createRouter({ ownership: createTabOwnership({ enforce: false }), debugger: { status: () => ({}) }, pageMessageTimeoutMs: 5000 });
     await router.execute('tab_new', { url: 'https://example.com/' });
     await assert.rejects(
       () => router.execute('read_page', { tabId: 40 }),

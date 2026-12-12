@@ -12,6 +12,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createBridgeClient } from '../kernel/control/background/bridge-client.js';
 import { createRouter } from '../kernel/control/background/router.js';
+import { createTabOwnership } from '../kernel/control/background/tab-ownership.js';
 import { BRIDGE_PORTS, STORAGE_KEYS, WIRE } from '../kernel/shared/constants.js';
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
@@ -189,7 +190,7 @@ test('router sticky agentTabId resets on stopAllDriving so subsequent chats star
     },
   };
 
-  const router = createRouter({
+  const router = createRouter({ ownership: createTabOwnership({ enforce: false }),
     debugger: { setFocusEmulation: () => {}, muteForControl: () => {}, restoreMute: () => {} },
     indicator: null,
     marker: fakeMarker,

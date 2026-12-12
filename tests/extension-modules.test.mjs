@@ -218,6 +218,7 @@ test('tab_new returns only after the new tab commits a URL', async () => {
   // that immediately made the next tool call fail with
   // "tab is not an http(s)/file page: (empty)".
   const { createRouter } = await import('../kernel/control/background/router.js');
+  const { createTabOwnership } = await import('../kernel/control/background/tab-ownership.js');
   const saved = { create: stub.chrome.tabs.create, get: stub.chrome.tabs.get };
   let reads = 0;
   stub.chrome.tabs.create = async () => ({ id: 42, windowId: 10, active: false, url: '', status: 'loading' });
@@ -231,7 +232,7 @@ test('tab_new returns only after the new tab commits a URL', async () => {
     };
   };
   try {
-    const router = createRouter({ debugger: { status: () => ({}) }, indicator: null });
+    const router = createRouter({ ownership: createTabOwnership({ enforce: false }), debugger: { status: () => ({}) }, indicator: null });
     const res = await router.execute('tab_new', { url: 'https://example.com' });
     assert.equal(res.ok, true);
     assert.equal(res.tab.url, 'https://example.com/', 'tab_new must not hand back an empty url');
@@ -245,6 +246,7 @@ test('tab_new returns only after the new tab commits a URL', async () => {
 
 test('harness: navigate auto-prepends https://, computer type presses Enter on newline, and screenshot hides indicator', async () => {
   const { createRouter } = await import('../kernel/control/background/router.js');
+  const { createTabOwnership } = await import('../kernel/control/background/tab-ownership.js');
   const sentCdp = [];
   const sentTabMessages = [];
   const savedUpdate = stub.chrome.tabs.update;
@@ -271,7 +273,7 @@ test('harness: navigate auto-prepends https://, computer type presses Enter on n
     status: () => ({}),
   };
   try {
-    const router = createRouter({ debugger: fakeDbg, indicator: null });
+    const router = createRouter({ ownership: createTabOwnership({ enforce: false }), debugger: fakeDbg, indicator: null });
     const nav = await router.execute('navigate', { url: 'www.baidu.com', waitForLoad: false });
     assert.equal(nav.ok, true);
     assert.equal(nav.url, 'https://www.baidu.com');
