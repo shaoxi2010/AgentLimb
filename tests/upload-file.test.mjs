@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { normalizeUploadFiles, createBridge } from '../host/bridge-server.mjs';
 import { WIRE, APP_VERSION, APP_BUILD } from '../kernel/shared/constants.js';
 import { createRouter } from '../kernel/control/background/router.js';
+import { createTabOwnership } from '../kernel/control/background/tab-ownership.js';
 
 function createRouterHarness({ multiple = true, found = true, tagOk = true } = {}) {
   const cdpCalls = [];
@@ -69,7 +70,7 @@ function createRouterHarness({ multiple = true, found = true, tagOk = true } = {
     },
   };
 
-  const router = createRouter({ debugger: dbg });
+  const router = createRouter({ ownership: createTabOwnership({ enforce: false }), debugger: dbg });
   return { router, cdpCalls, pageMessages, focusCalls, muteCalls };
 }
 

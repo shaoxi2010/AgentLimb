@@ -41,10 +41,21 @@ for (let c = 97; c <= 122; c++) {
 }
 for (let d = 0; d <= 9; d++) KEY_MAP[String(d)] = { key: String(d), code: `Digit${d}`, vk: 48 + d };
 
+import { createTabOwnership } from './tab-ownership.js';
+
 const INJECTABLE = /^(https?|file):/i;
+const MAX_INIT_SCRIPT_CHARS = 64 * 1024;
+const HUMAN_CONTROL = 'the user took over this tab (AgentLimb banner "Take over"). Wait, or ask them to hand it back with the banner button, before driving it again.';
+const NO_AGENT_TAB = 'no AgentLimb tab yet: open one with tab_new. The user\'s own tabs are never used.';
 const RESTRICTED_GALLERY = /^https:\/\/(?:chromewebstore\.google\.com|chrome\.google\.com\/webstore)(?:\/|$)/i;
 
-export function createRouter({ debugger: dbg, indicator, marker = null, pageMessageTimeoutMs = 8000 }) {
+export function createRouter({
+  debugger: dbg,
+  indicator,
+  marker = null,
+  pageMessageTimeoutMs = 8000,
+  ownership = createTabOwnership(),
+}) {
   /** Tabs currently being driven by an agent (for the in-page indicator). */
   const driving = new Set();
   /** Tabs created or navigated in this session (not stale pre-reload tabs). */
@@ -59,38 +70,97 @@ export function createRouter({ debugger: dbg, indicator, marker = null, pageMess
   let agentTabId = null;
 
   // ── helpers ────────────────────────────────────────────────────────────────
+  /** Only ever resolves tabs the agent owns; the user's own tabs are rejected, never used as a fallback. */
   async function resolveTab(tabId) {
-    if (tabId != null) {
-      let tab;
-      try {
-        tab = await chrome.tabs.get(tabId);
-      } catch (_) {
-        throw new Error(`tab ${tabId} not found`);
-      }
-      // A tab created microseconds ago reports url:'' until the navigation
-      // commits. Waiting here makes every tool usable right after tab_new.
-      if (!tab.url) tab = (await waitForTabUrl(tabId, { timeoutMs: 4000 })) || tab;
-      return claim(tab);
+    const id = tabId ?? agentTabId ?? (ownership.enforce ? null : (await chrome.tabs.query({ active: true }))[0]?.id ?? null);
+    if (id == null) throw new Error(NO_AGENT_TAB);
+    let tab = await chrome.tabs.get(id).catch(() => null);
+    if (!tab) {
+      if (tabId == null) agentTabId = null;
+      throw new Error(tabId == null ? NO_AGENT_TAB : `tab ${tabId} not found`);
     }
-    if (agentTabId != null) {
-      const sticky = await chrome.tabs.get(agentTabId).catch(() => null);
-      if (sticky) return claim(sticky);
-      agentTabId = null; // closed: fall back to what the user is looking at
-    }
-    const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (!active) {
-      const [any] = await chrome.tabs.query({ active: true });
-      if (!any) throw new Error('no active tab available');
-      return claim(any);
-    }
-    return claim(active);
+    await ownership.assertOwned(tab);
+    if (ownership.isHuman(id)) throw new Error(HUMAN_CONTROL);
+    // A tab created microseconds ago reports url:'' until the navigation
+    // commits. Waiting here makes every tool usable right after tab_new.
+    if (!tab.url) tab = (await waitForTabUrl(id, { timeoutMs: 4000 })) || tab;
+    return claim(tab);
   }
 
-  /** Remember the agent's tab and show it on the tab strip (cosmetic, never throws). */
-  function claim(tab) {
+  /** Remember the agent's tab and show it on the tab strip. */
+  async function claim(tab) {
     agentTabId = tab.id;
     if (marker) void marker.mark(tab);
     return tab;
+  }
+
+  /** Open in the background (no focus stealing). With an initScript the tab starts blank so the script is registered before the first navigation. */
+  async function createAgentTab(url, bringToFront, initScript) {
+    const blankFirst = Boolean(initScript) && INJECTABLE.test(url);
+    const tab = await chrome.tabs.create({ url: blankFirst ? 'about:blank' : url, active: bringToFront });
+    if (!blankFirst) return tab;
+    ownership.adopt(tab.id);
+    await dbg.addInitScript(tab.id, initScript);
+    await chrome.tabs.update(tab.id, { url });
+    return waitForNavigationAway(tab.id, 'about:blank', 10000);
+  }
+
+  async function waitForNavigationAway(tabId, blankUrl, timeoutMs) {
+    const deadline = Date.now() + timeoutMs;
+    let tab = await chrome.tabs.get(tabId);
+    while ((!tab.url || tab.url === blankUrl) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 120));
+      tab = await chrome.tabs.get(tabId);
+    }
+    return tab;
+  }
+
+  chrome.tabs.onCreated?.addListener(async (tab) => {
+    if (tab.openerTabId == null || !ownership.enforce) return;
+    const opener = await chrome.tabs.get(tab.openerTabId).catch(() => null);
+    if (!opener || !(await ownership.isOwned(opener))) return;
+    ownership.adopt(tab.id);
+    if (agentOperating) void pushGuard(tab.id);
+  });
+  chrome.tabs.onRemoved?.addListener((tabId) => {
+    ownership.release(tabId);
+    dbg.forget?.(tabId);
+  });
+
+  // ── input guard: while the agent works, the user's own input on its tabs is blocked until they take over ──
+  let agentOperating = false;
+
+  async function guardStateFor(tab) {
+    const owned = ownership.enforce && (await ownership.isOwned(tab));
+    const human = owned && ownership.isHuman(tab.id);
+    return { locked: owned && agentOperating && !human, human };
+  }
+
+  async function pushGuard(tabId) {
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (!tab) return;
+    const state = await guardStateFor(tab);
+    chrome.tabs.sendMessage(tabId, { type: 'AGENTLIMB_GUARD', ...state }, { frameId: 0 }).catch(() => {});
+  }
+
+  /** Mark agent-originated CDP input so the page guard lets it through and only blocks the user's. */
+  function assertInitScript(source) {
+    if (source == null) return;
+    if (typeof source !== 'string' || source.length > MAX_INIT_SCRIPT_CHARS) {
+      throw new Error(`initScript must be a string of at most ${MAX_INIT_SCRIPT_CHARS} characters`);
+    }
+  }
+
+  async function sendInput(tabId, method, params) {
+    const notify = (open) => ownership.enforce
+      && chrome.tabs.sendMessage(tabId, { type: 'AGENTLIMB_AGENT_INPUT', open }, { frameId: 0 }).catch(() => {});
+    if (ownership.enforce) await dbg.attach?.(tabId); // keep attach latency out of the pass-through window
+    await notify(true);
+    try {
+      return await dbg.send(tabId, method, params);
+    } finally {
+      void notify(false);
+    }
   }
 
   /** Poll until a tab has a committed URL (or give up after timeoutMs). */
@@ -258,7 +328,7 @@ export function createRouter({ debugger: dbg, indicator, marker = null, pageMess
   }
 
   async function dispatchMouse(tab, type, x, y, extra = {}) {
-    await dbg.send(tab.id, 'Input.dispatchMouseEvent', {
+    await sendInput(tab.id, 'Input.dispatchMouseEvent', {
       type,
       x,
       y,
@@ -285,8 +355,8 @@ export function createRouter({ debugger: dbg, indicator, marker = null, pageMess
       nativeVirtualKeyCode: spec.vk,
       modifiers: modifiersBitmask,
     };
-    await dbg.send(tab.id, 'Input.dispatchKeyEvent', { type: 'rawKeyDown', ...base });
-    await dbg.send(tab.id, 'Input.dispatchKeyEvent', { type: 'keyUp', ...base });
+    await sendInput(tab.id, 'Input.dispatchKeyEvent', { type: 'rawKeyDown', ...base });
+    await sendInput(tab.id, 'Input.dispatchKeyEvent', { type: 'keyUp', ...base });
   }
 
   function describeTab(tab) {
@@ -365,7 +435,9 @@ export function createRouter({ debugger: dbg, indicator, marker = null, pageMess
         const tab = await resolveTab(tabId);
         return { ok: true, tab: describeTab(tab) };
       }
-      const tabs = await chrome.tabs.query({});
+      const allTabs = await chrome.tabs.query({});
+      const tabs = [];
+      for (const tab of allTabs) if (await ownership.isOwned(tab)) tabs.push(tab);
       let siteAccessWarning = null;
       if (typeof chrome?.permissions?.getAll === 'function') {
         const perms = await chrome.permissions.getAll().catch(() => null);
@@ -379,17 +451,22 @@ export function createRouter({ debugger: dbg, indicator, marker = null, pageMess
       return {
         ok: true,
         count: tabs.length,
+        userTabsHidden: allTabs.length - tabs.length,
         tabs: tabs.map(describeTab),
         ...(siteAccessWarning ? { siteAccessRestricted: true, siteAccessHint: siteAccessWarning } : {}),
       };
     },
 
-    async tab_new({ url, active = false } = {}) {
+    async tab_new({ url, active = false, initScript } = {}) {
+      assertInitScript(initScript);
       let targetUrl = url || 'about:blank';
       if (targetUrl !== 'about:blank' && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(targetUrl)) {
         targetUrl = `https://${targetUrl}`;
       }
-      const created = await chrome.tabs.create({ url: targetUrl, active: active === true });
+      if (initScript && !INJECTABLE.test(targetUrl)) throw new Error('initScript needs an http(s) or file url');
+      const created = await createAgentTab(targetUrl, active === true, initScript);
+      ownership.adopt(created.id);
+      if (ownership.enforce) void pushGuard(created.id);
       // Mark only AI-created tabs. Never regroup the user's existing tabs.
       // While the agent works the group is titled "⏳ AgentLimb" (see service-worker
       // setBusy), so match both spellings or every busy moment would spawn a second group.
@@ -409,6 +486,8 @@ export function createRouter({ debugger: dbg, indicator, marker = null, pageMess
     },
 
     async tab_close({ tabId }) {
+      await ownership.assertOwned(await chrome.tabs.get(tabId).catch(() => { throw new Error(`tab ${tabId} not found`); }));
+      if (ownership.isHuman(tabId)) throw new Error(HUMAN_CONTROL);
       await chrome.tabs.remove(tabId);
       driving.delete(tabId);
       freshSessionTabs.delete(tabId);
@@ -497,7 +576,7 @@ export function createRouter({ debugger: dbg, indicator, marker = null, pageMess
         const raw = String(text);
         const parts = raw.split('\n');
         for (let i = 0; i < parts.length; i++) {
-          if (parts[i]) await dbg.send(tab.id, 'Input.insertText', { text: parts[i] });
+          if (parts[i]) await sendInput(tab.id, 'Input.insertText', { text: parts[i] });
           if (i < parts.length - 1) await pressKey(tab, 'Enter');
         }
         return { ok: true, typed: raw.length };
@@ -785,6 +864,23 @@ export function createRouter({ debugger: dbg, indicator, marker = null, pageMess
   return {
     execute,
     driving,
+    async guardState(tabId) {
+      const tab = await chrome.tabs.get(tabId).catch(() => null);
+      return tab ? guardStateFor(tab) : { locked: false, human: false };
+    },
+    async setOperating(on) {
+      if (agentOperating === Boolean(on)) return;
+      agentOperating = Boolean(on);
+      if (!ownership.enforce) return;
+      const pushes = [];
+      for (const tab of await chrome.tabs.query({})) if (await ownership.isOwned(tab)) pushes.push(pushGuard(tab.id));
+      await Promise.all(pushes);
+    },
+    async setHumanControl(tabId, on) {
+      if (tabId == null) return;
+      await ownership.setHuman(tabId, Boolean(on));
+      await pushGuard(tabId);
+    },
     stopDriving(tabId) {
       driving.delete(tabId);
       if (tabId != null) {

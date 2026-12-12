@@ -23,12 +23,13 @@ export const HOST_TOOLS = [
   {
     name: 'tab_new',
     description:
-      'Open a new tab in the orange AgentLimb group (background by default — no focus stealing). Returns the tab id. Finish every browser task with say to release the side-panel input.',
+      'Open a new tab in the orange AgentLimb group (background by default — no focus stealing). The agent can only operate tabs it opened or tabs the user dragged into the orange group — never the user\'s own tabs. Returns the tab id. Finish every browser task with say to release the side-panel input.',
     inputSchema: {
       type: 'object',
       properties: {
         url: { type: 'string', description: 'URL to open. Defaults to about:blank.' },
         active: { type: 'boolean', description: 'Bring the new tab to front. Default: false.' },
+        initScript: { type: 'string', description: 'JavaScript to run in the new tab BEFORE any page script, on every navigation of that tab (like Playwright addInitScript). Max 64KB. http(s)/file urls only.' },
         browser: { type: 'string', description: 'Optional browser profile id or label when multiple Chrome profiles are connected.' },
       },
       additionalProperties: false,

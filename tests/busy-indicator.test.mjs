@@ -82,6 +82,7 @@ test('tab-marker groups both new and existing tabs into orange group with hourgl
 
 test('router sticky agentTabId keeps working tab without focus stealing while user watches movie', async () => {
   const { createRouter } = await import('../kernel/control/background/router.js');
+  const { createTabOwnership } = await import('../kernel/control/background/tab-ownership.js');
   const marked = [];
   const fakeMarker = {
     mark: async (tab) => { marked.push(tab.id); },
@@ -107,7 +108,7 @@ test('router sticky agentTabId keeps working tab without focus stealing while us
       },
     },
   };
-  const router = createRouter({
+  const router = createRouter({ ownership: createTabOwnership({ enforce: false }),
     debugger: { setFocusEmulation: () => {}, muteForControl: () => {} },
     indicator: null,
     marker: fakeMarker,
