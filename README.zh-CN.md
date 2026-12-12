@@ -7,11 +7,11 @@
 
 [English](./README.md) · **简体中文**
 
-**[Chrome 应用商店一键安装 (5.0★)](https://chromewebstore.google.com/detail/agentlimb/hldldfepjhljhbcneojddjkkodkjglof)** · **[独立官网](https://agentlimb.com/)** · [离线压缩包](https://github.com/hooosberg/AgentLimb/releases/latest) · [中文教程与配置文档](https://hooosberg.com/apps/agentlimb/) · [B 站实战课（¥549 三课合集）](https://hooosberg.com/courses/)
+**[Chrome 应用商店一键安装 (5.0★)](https://chromewebstore.google.com/detail/agentlimb/hldldfepjhljhbcneojddjkkodkjglof)** · **[独立官网](https://agentlimb.com/)** · [离线压缩包](https://github.com/hooosberg/AgentLimb/releases/latest) · [中文教程与配置文档](https://hooosberg.com/apps/agentlimb/?utm_source=agentlimb&utm_medium=readme) · [B 站实战课（¥549 三课合集）](https://hooosberg.com/courses/?utm_source=agentlimb&utm_medium=readme)
 
-当前版本：**v0.9.1 / l24** · **标准 MIT 开源协议（个人与商业均可免费使用）**（变更记录见 [CHANGELOG.md](./CHANGELOG.md)）。
+当前版本：**v0.9.2 / l25** · **标准 MIT 开源协议（个人与商业均可免费使用）**（变更记录见 [CHANGELOG.md](./CHANGELOG.md)）。
 
-> **v0.9.1 / l24 更新亮点**：按标签分桶并行队列（单个标签卡死不再阻塞 `tab_close`、`tabs_context`、`ping` 或其他标签）、`pageMessage` 真正落地 `8000ms` 快速熔断、CDP 三域并发初始化、`find` 支持穿透 open Shadow DOM 与同源 `iframe`、兼容 `"ref=N"` 字符串引用，并消除多浏览器猜名诱导。
+> **v0.9.2 / l25 更新亮点**：修复 `navigate` 误把旧页面 `complete` 状态当成加载完成的竞态，并在 `pageMessage` 中加入 Chrome 休眠标签（`tab.discarded`）自动唤醒、加载中等待与瞬态断连重试，彻底根治 `Could not establish connection. Receiving end does not exist.` 报错。
 
 **AgentLimb 是一款跨平台、MIT 开源的 Chrome 浏览器控制扩展 + 纯本地 MCP 宿主（`127.0.0.1`），让任意支持 MCP 的 AI 智能体都能直接操控你正在使用的真实浏览器。**  
 无差别通用适配 **腾讯 WorkBuddy、豆包 MCP、Claude Code、OpenAI Codex、Cursor、Antigravity、Windsurf、Trae、Cline、Roo Code** 等全部标准 MCP 客户端，支持 **Windows / macOS / Linux**（Chrome / Edge / Brave / Arc）。
@@ -26,7 +26,7 @@
 
 ### 与同类浏览器控制 MCP 工具对比
 
-| 维度 | **AgentLimb (v0.9.1)** | Playwright / Puppeteer MCP | 常规单标签扩展 MCP |
+| 维度 | **AgentLimb (v0.9.2)** | Playwright / Puppeteer MCP | 常规单标签扩展 MCP |
 |---|---|---|---|
 | **开源协议** | **MIT（免费、可商用）** | Apache-2.0 / MIT | 不一 |
 | **Chrome 应用商店** | **已上架（5.0★ · 560+ 用户）** | 无（CLI/无头浏览器） | 多数仅支持手动解压 |
@@ -225,8 +225,8 @@ tests/                         Node 原生 test runner，含端到端协议测�
 | 独立官网 | https://agentlimb.com/ |
 | GitHub | https://github.com/hooosberg/AgentLimb |
 | 黄金搭档流程记忆规范（`SOP.md`） | https://github.com/hooosberg/SOP.md |
-| SOP.md 起步模板与实战笔记 | https://hooosberg.com/sop/ |
-| 中文教程与 B 站实战课（¥549 三课合集，桌面端微信/支付宝下单省 iOS 渠道税） | https://hooosberg.com/apps/agentlimb/ · https://hooosberg.com/courses/ |
-| Mac 原生配套工具 | [LeanTake 录屏](https://leantake.hooosberg.com/) · [NeedleVox 离线语音输入](https://needlevox.hooosberg.com/) |
+| SOP.md 起步模板与实战笔记 | https://hooosberg.com/sop/?utm_source=agentlimb&utm_medium=readme |
+| 中文教程与 B 站实战课（¥549 三课合集，桌面端微信/支付宝下单省 iOS 渠道税） | https://hooosberg.com/apps/agentlimb/?utm_source=agentlimb&utm_medium=readme · https://hooosberg.com/courses/?utm_source=agentlimb&utm_medium=readme |
+| 生态配套工具 | [LeanTake 录屏](https://leantake.hooosberg.com/zh?utm_source=agentlimb&utm_medium=readme) · [NeedleVox 离线语音输入](https://needlevox.hooosberg.com/zh?utm_source=agentlimb&utm_medium=readme) · [Tedcub 像素群聊工作台](https://tedcub.hooosberg.com/zh?utm_source=agentlimb&utm_medium=readme) |
 
 如果 AgentLimb 帮你的工作流省下了时间，欢迎在 GitHub 点个 Star：https://github.com/hooosberg/AgentLimb

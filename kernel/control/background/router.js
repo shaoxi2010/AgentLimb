@@ -42,10 +42,15 @@ for (let c = 97; c <= 122; c++) {
 for (let d = 0; d <= 9; d++) KEY_MAP[String(d)] = { key: String(d), code: `Digit${d}`, vk: 48 + d };
 
 const INJECTABLE = /^(https?|file):/i;
+const RESTRICTED_GALLERY = /^https:\/\/(?:chromewebstore\.google\.com|chrome\.google\.com\/webstore)(?:\/|$)/i;
 
 export function createRouter({ debugger: dbg, indicator, marker = null, pageMessageTimeoutMs = 8000 }) {
   /** Tabs currently being driven by an agent (for the in-page indicator). */
   const driving = new Set();
+  /** Tabs created or navigated in this session (not stale pre-reload tabs). */
+  const freshSessionTabs = new Set();
+  /** Latched when a fresh complete http(s) tab refuses content-script messaging (Chrome "On click" mode). */
+  let suspectedSiteAccessRestricted = false;
   /**
    * The tab the agent is working on. Calls without a tabId stick to it instead of
    * following whatever tab the user happens to be looking at, so switching to
@@ -103,17 +108,36 @@ export function createRouter({ debugger: dbg, indicator, marker = null, pageMess
     if (!INJECTABLE.test(tab.url || '')) {
       throw new Error(`tab is not an http(s)/file page: ${tab.url || '(still initializing — retry in a moment)'}`);
     }
+    if (RESTRICTED_GALLERY.test(tab.url || '')) {
+      throw new Error(`Chrome Web Store extensions gallery cannot be scripted: ${tab.url}`);
+    }
   }
 
-  async function pageMessage(tab, message, timeoutMs = pageMessageTimeoutMs) {
+  function isTransientDisconnectError(err) {
+    const msg = String(err?.message || err || '');
+    return /receiving end does not exist|could not establish connection|message port closed|back\/forward cache/i.test(msg);
+  }
+
+  async function hasHostPermission(url) {
+    if (typeof chrome?.permissions?.contains !== 'function') return true;
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return true;
+      return await chrome.permissions.contains({ origins: [`${parsed.origin}/*`] });
+    } catch (_) {
+      return true;
+    }
+  }
+
+  async function sendPageOnce(tabId, message, ms) {
     let timer;
     try {
       const response = await Promise.race([
-        chrome.tabs.sendMessage(tab.id, message, { frameId: 0 }),
+        chrome.tabs.sendMessage(tabId, message, { frameId: 0 }),
         new Promise((_, reject) => {
           timer = setTimeout(
-            () => reject(new Error(`pageMessage(${message?.type || 'unknown'}) timed out after ${timeoutMs}ms on tab ${tab.id}`)),
-            timeoutMs,
+            () => reject(new Error(`pageMessage(${message?.type || 'unknown'}) timed out after ${ms}ms on tab ${tabId}`)),
+            ms,
           );
         }),
       ]);
@@ -121,6 +145,73 @@ export function createRouter({ debugger: dbg, indicator, marker = null, pageMess
       return response;
     } finally {
       clearTimeout(timer);
+    }
+  }
+
+  function formatUnreachableError(tab, err, isFreshTab) {
+    const origin = (() => {
+      try { return new URL(tab.url).origin; } catch (_) { return tab.url || 'this site'; }
+    })();
+    if (isFreshTab) {
+      return `content script blocked on fresh tab ${tab.id} (${origin}) — Chrome Site access for AgentLimb is likely set to "On click" (open chrome://extensions -> AgentLimb -> Details -> Site access -> set to "On all sites" and reload), or the page restricts extensions. (Note: javascript_eval via debugger may still work.)`;
+    }
+    return `content script unreachable on tab ${tab.id} (${tab.url || 'unknown'}) — either Chrome Site access for AgentLimb is set to "On click" (open chrome://extensions -> AgentLimb -> Details -> Site access -> "On all sites"), or the tab was open before extension reload (reload via navigate) (${err.message})`;
+  }
+
+  async function wakeOrWaitTab(tabObj, remainingMs) {
+    if (tabObj.discarded && typeof chrome.tabs.reload === 'function') {
+      await chrome.tabs.reload(tabObj.id);
+      freshSessionTabs.add(tabObj.id);
+      await waitForTabLoad(tabObj.id, Math.max(1000, Math.min(remainingMs, 12000)), {
+        expectNewLoad: true,
+        previousUrl: tabObj.url || '',
+      });
+      return true;
+    }
+    if (tabObj.status === 'loading') {
+      await waitForTabLoad(tabObj.id, Math.max(300, Math.min(remainingMs, 8000)));
+      return true;
+    }
+    return false;
+  }
+
+  async function pageMessage(tab, message, timeoutMs = pageMessageTimeoutMs) {
+    const deadline = Date.now() + timeoutMs;
+    await wakeOrWaitTab(tab, timeoutMs);
+
+    const backoffs = [150, 350, 600];
+    for (let attempt = 0; attempt <= backoffs.length; attempt += 1) {
+      const remaining = Math.max(50, deadline - Date.now());
+      try {
+        const res = await sendPageOnce(tab.id, message, remaining);
+        suspectedSiteAccessRestricted = false;
+        return res;
+      } catch (err) {
+        if (!isTransientDisconnectError(err)) throw err;
+        if (attempt === 0 && !(await hasHostPermission(tab.url))) {
+          suspectedSiteAccessRestricted = true;
+          const origin = (() => { try { return new URL(tab.url).origin; } catch (_) { return tab.url || 'this site'; } })();
+          throw new Error(
+            `host permission withheld for ${origin} — open chrome://extensions -> AgentLimb -> Details -> Site access and set it to "On all sites" (currently restricted / On click)`,
+          );
+        }
+        const fresh = await chrome.tabs.get(tab.id).catch(() => null);
+        if (!fresh) throw new Error(`tab ${tab.id} not found`);
+        assertInjectable(fresh);
+        const isFreshComplete = freshSessionTabs.has(fresh.id) && fresh.status === 'complete' && !fresh.discarded;
+        if (isFreshComplete && attempt >= 1) {
+          suspectedSiteAccessRestricted = true;
+          throw new Error(formatUnreachableError(fresh, err, true));
+        }
+        if (attempt >= backoffs.length || Date.now() >= deadline - 100) {
+          throw new Error(formatUnreachableError(fresh, err, isFreshComplete));
+        }
+        const waited = await wakeOrWaitTab(fresh, deadline - Date.now());
+        if (!waited) {
+          const waitMs = Math.min(backoffs[attempt], Math.max(20, deadline - Date.now() - 60));
+          await new Promise((r) => setTimeout(r, waitMs));
+        }
+      }
     }
   }
 
@@ -211,27 +302,57 @@ export function createRouter({ debugger: dbg, indicator, marker = null, pageMess
     };
   }
 
-  async function waitForTabLoad(tabId, timeoutMs = 15000) {
+  async function waitForTabLoad(tabId, timeoutMs = 15000, { expectNewLoad = false, previousUrl = '' } = {}) {
     const started = Date.now();
     return new Promise((resolve) => {
+      let settled = false;
+      let sawLoading = false;
+      let graceTimer;
+      const clean = (res) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        clearTimeout(graceTimer);
+        chrome.tabs.onUpdated?.removeListener?.(listener);
+        resolve(res);
+      };
       const timer = setTimeout(() => {
-        chrome.tabs.onUpdated.removeListener(listener);
-        resolve({ ok: false, error: 'load wait timed out' });
+        clean({ ok: false, error: 'load wait timed out' });
       }, timeoutMs);
       function listener(updatedTabId, info) {
-        if (updatedTabId === tabId && info.status === 'complete') {
-          clearTimeout(timer);
-          chrome.tabs.onUpdated.removeListener(listener);
-          resolve({ ok: true, waitedMs: Date.now() - started });
+        if (updatedTabId !== tabId) return;
+        if (info.status === 'loading' || (previousUrl && info.url && info.url !== previousUrl)) {
+          sawLoading = true;
+        }
+        if (info.status === 'complete' && (!expectNewLoad || sawLoading)) {
+          clean({ ok: true, waitedMs: Date.now() - started });
         }
       }
-      chrome.tabs.onUpdated.addListener(listener);
+      chrome.tabs.onUpdated?.addListener?.(listener);
       // Already complete?
       chrome.tabs.get(tabId).then((t) => {
+        if (!t || settled) return;
+        if (!expectNewLoad) {
+          if (t.status === 'complete') clean({ ok: true, waitedMs: Date.now() - started });
+          return;
+        }
+        if (t.status === 'loading' || t.pendingUrl) {
+          sawLoading = true;
+          return;
+        }
+        if (t.status === 'complete' && previousUrl && t.url && t.url !== previousUrl) {
+          clean({ ok: true, waitedMs: Date.now() - started });
+          return;
+        }
         if (t.status === 'complete') {
-          clearTimeout(timer);
-          chrome.tabs.onUpdated.removeListener(listener);
-          resolve({ ok: true, waitedMs: Date.now() - started });
+          graceTimer = setTimeout(() => {
+            if (settled || sawLoading) return;
+            chrome.tabs.get(tabId).then((latest) => {
+              if (!settled && !sawLoading && latest?.status === 'complete' && !latest?.pendingUrl) {
+                clean({ ok: true, waitedMs: Date.now() - started });
+              }
+            }).catch(() => {});
+          }, Math.min(250, timeoutMs));
         }
       }).catch(() => {});
     });
@@ -245,10 +366,21 @@ export function createRouter({ debugger: dbg, indicator, marker = null, pageMess
         return { ok: true, tab: describeTab(tab) };
       }
       const tabs = await chrome.tabs.query({});
+      let siteAccessWarning = null;
+      if (typeof chrome?.permissions?.getAll === 'function') {
+        const perms = await chrome.permissions.getAll().catch(() => null);
+        if (perms && Array.isArray(perms.origins) && !perms.origins.includes('<all_urls>') && !perms.origins.includes('*://*/*')) {
+          siteAccessWarning = 'Site access is restricted (not "On all sites"); content scripts cannot auto-inject until changed in chrome://extensions -> AgentLimb -> Details -> Site access.';
+        }
+      }
+      if (!siteAccessWarning && suspectedSiteAccessRestricted) {
+        siteAccessWarning = 'Content script injection failed on a fresh http(s) tab — Chrome Site access for AgentLimb is likely set to "On click". Open chrome://extensions -> AgentLimb -> Details -> Site access and set it to "On all sites".';
+      }
       return {
         ok: true,
         count: tabs.length,
         tabs: tabs.map(describeTab),
+        ...(siteAccessWarning ? { siteAccessRestricted: true, siteAccessHint: siteAccessWarning } : {}),
       };
     },
 
@@ -271,6 +403,7 @@ export function createRouter({ debugger: dbg, indicator, marker = null, pageMess
       // Don't hand back a tab whose url is still '' — the very next tool call
       // (read_page / wait / computer) would be rejected by assertInjectable.
       const tab = (await waitForTabUrl(created.id, { timeoutMs: url ? 10000 : 1500 })) || created;
+      if (/^https?:/i.test(tab.url || targetUrl)) freshSessionTabs.add(tab.id);
       agentTabId = tab.id;
       return { ok: true, tab: describeTab(tab), group: { id: groupId, title: 'AgentLimb', color: 'orange' } };
     },
@@ -278,6 +411,7 @@ export function createRouter({ debugger: dbg, indicator, marker = null, pageMess
     async tab_close({ tabId }) {
       await chrome.tabs.remove(tabId);
       driving.delete(tabId);
+      freshSessionTabs.delete(tabId);
       if (agentTabId === tabId) agentTabId = null;
       return { ok: true, closed: tabId };
     },
@@ -547,14 +681,18 @@ export function createRouter({ debugger: dbg, indicator, marker = null, pageMess
 
     async navigate({ url, tabId, waitForLoad = true, timeout = 15000 } = {}) {
       const tab = await resolveTab(tabId);
+      const previousUrl = tab.url || '';
+      const stripHash = (u) => String(u || '').split('#')[0];
       if (url === 'back') {
         await chrome.tabs.goBack(tab.id);
-        if (waitForLoad) await waitForTabLoad(tab.id, timeout);
+        freshSessionTabs.add(tab.id);
+        if (waitForLoad) await waitForTabLoad(tab.id, timeout, { expectNewLoad: true, previousUrl });
         return { ok: true, url: (await chrome.tabs.get(tab.id)).url };
       }
       if (url === 'forward') {
         await chrome.tabs.goForward(tab.id);
-        if (waitForLoad) await waitForTabLoad(tab.id, timeout);
+        freshSessionTabs.add(tab.id);
+        if (waitForLoad) await waitForTabLoad(tab.id, timeout, { expectNewLoad: true, previousUrl });
         return { ok: true, url: (await chrome.tabs.get(tab.id)).url };
       }
       let targetUrl = String(url || '').trim();
@@ -563,8 +701,10 @@ export function createRouter({ debugger: dbg, indicator, marker = null, pageMess
       }
       if (!/^https?:\/\//i.test(targetUrl)) throw new Error(`navigate requires an absolute http(s) URL: ${url}`);
       await chrome.tabs.update(tab.id, { url: targetUrl });
+      freshSessionTabs.add(tab.id);
       if (waitForLoad) {
-        const load = await waitForTabLoad(tab.id, timeout);
+        const expectNewLoad = stripHash(targetUrl) !== stripHash(previousUrl);
+        const load = await waitForTabLoad(tab.id, timeout, { expectNewLoad, previousUrl });
         if (!load.ok) return { ok: true, url: targetUrl, warning: load.error };
       }
       return { ok: true, url: targetUrl };

@@ -424,3 +424,169 @@ test('mcp-server initialize instructions forbid browser name guessing and requir
     proc.kill('SIGTERM');
   }
 });
+
+// ── 6. router.js: discarded tab wake-up + transient disconnect retry + navigate race ─
+test('router wakes discarded tab via reload and retries transient Receiving end does not exist', async () => {
+  const prevChrome = globalThis.chrome;
+  let reloadCount = 0;
+  let sendAttempts = 0;
+  const tabState = { id: 10, windowId: 1, active: false, discarded: true, url: 'https://example.com', status: 'complete' };
+  const listeners = new Set();
+
+  globalThis.chrome = {
+    tabs: {
+      get: async () => ({ ...tabState }),
+      query: async () => [{ ...tabState }],
+      reload: async () => {
+        reloadCount += 1;
+        tabState.discarded = false;
+        tabState.status = 'loading';
+        setTimeout(() => {
+          for (const fn of listeners) fn(10, { status: 'loading' });
+          tabState.status = 'complete';
+          for (const fn of listeners) fn(10, { status: 'complete' });
+        }, 15);
+      },
+      sendMessage: async () => {
+        sendAttempts += 1;
+        if (sendAttempts === 1) {
+          throw new Error('Could not establish connection. Receiving end does not exist.');
+        }
+        return { ok: true, tree: '- ref=1 button "Go"', count: 1, truncated: false };
+      },
+      onUpdated: {
+        addListener: (fn) => listeners.add(fn),
+        removeListener: (fn) => listeners.delete(fn),
+      },
+    },
+  };
+
+  try {
+    const router = createRouter({ debugger: { status: () => ({}) }, pageMessageTimeoutMs: 3000 });
+    const res = await router.execute('read_page', { tabId: 10 });
+    assert.equal(res.ok, true);
+    assert.equal(reloadCount, 1, 'discarded tab must be woken via chrome.tabs.reload');
+    assert.equal(sendAttempts, 2, 'must retry once on transient Receiving end does not exist');
+    assert.match(res.tree, /ref=1 button "Go"/);
+  } finally {
+    globalThis.chrome = prevChrome;
+  }
+});
+
+test('router navigate waits for real loading->complete instead of stale complete from old URL', async () => {
+  const prevChrome = globalThis.chrome;
+  const listeners = new Set();
+  const tabState = { id: 20, windowId: 1, active: true, url: 'https://old.example/', status: 'complete' };
+  let newLoadFinished = false;
+
+  globalThis.chrome = {
+    tabs: {
+      get: async () => ({ ...tabState }),
+      query: async () => [{ ...tabState }],
+      update: async (_id, { url }) => {
+        // Simulate Chrome returning before renderer switches away from old URL's complete status
+        setTimeout(() => {
+          tabState.status = 'loading';
+          for (const fn of listeners) fn(20, { status: 'loading' });
+          setTimeout(() => {
+            tabState.url = url;
+            tabState.status = 'complete';
+            newLoadFinished = true;
+            for (const fn of listeners) fn(20, { status: 'complete' });
+          }, 30);
+        }, 15);
+        return { ...tabState };
+      },
+      onUpdated: {
+        addListener: (fn) => listeners.add(fn),
+        removeListener: (fn) => listeners.delete(fn),
+      },
+    },
+  };
+
+  try {
+    const router = createRouter({ debugger: { status: () => ({}) } });
+    const res = await router.execute('navigate', { tabId: 20, url: 'https://new.example/submit' });
+    assert.equal(res.ok, true);
+    assert.equal(newLoadFinished, true, 'navigate must wait until the new URL finishes loading');
+  } finally {
+    globalThis.chrome = prevChrome;
+  }
+});
+
+test('router surfaces withheld Site access permission clearly instead of misleading reload error', async () => {
+  const prevChrome = globalThis.chrome;
+  const tab = { id: 30, windowId: 1, active: true, url: 'https://example.com/page', status: 'complete', discarded: false };
+  let sendCount = 0;
+
+  globalThis.chrome = {
+    permissions: {
+      contains: async () => false,
+      getAll: async () => ({ origins: [], permissions: ['tabs'] }),
+    },
+    tabs: {
+      get: async () => ({ ...tab }),
+      query: async () => [{ ...tab }],
+      sendMessage: async () => {
+        sendCount += 1;
+        throw new Error('Could not establish connection. Receiving end does not exist.');
+      },
+    },
+  };
+
+  try {
+    const router = createRouter({ debugger: { status: () => ({}) }, pageMessageTimeoutMs: 3000 });
+    const ctx = await router.execute('tabs_context', {});
+    assert.equal(ctx.siteAccessRestricted, true);
+    assert.match(ctx.siteAccessHint, /On all sites/);
+    await assert.rejects(
+      () => router.execute('read_page', { tabId: 30 }),
+      /host permission withheld for https:\/\/example\.com .*On all sites/i,
+    );
+    assert.equal(sendCount, 1, 'must fail fast without backoff retries when host permission is withheld');
+  } finally {
+    globalThis.chrome = prevChrome;
+  }
+});
+
+test('router detects Chrome On-click withholding_permissions on fresh tab_new even when permissions API returns <all_urls>', async () => {
+  const prevChrome = globalThis.chrome;
+  const freshTab = { id: 40, windowId: 1, active: false, url: 'https://example.com/', status: 'complete', discarded: false, groupId: 9 };
+  let sendCount = 0;
+
+  globalThis.chrome = {
+    permissions: {
+      contains: async () => true,
+      getAll: async () => ({ origins: ['<all_urls>'], permissions: ['tabs'] }),
+    },
+    tabGroups: {
+      query: async () => [{ id: 9, title: 'AgentLimb', color: 'orange' }],
+      update: async () => {},
+    },
+    tabs: {
+      create: async () => ({ ...freshTab }),
+      group: async () => 9,
+      get: async () => ({ ...freshTab }),
+      query: async () => [{ ...freshTab }],
+      sendMessage: async () => {
+        sendCount += 1;
+        throw new Error('Could not establish connection. Receiving end does not exist.');
+      },
+    },
+  };
+
+  try {
+    const router = createRouter({ debugger: { status: () => ({}) }, pageMessageTimeoutMs: 5000 });
+    await router.execute('tab_new', { url: 'https://example.com/' });
+    await assert.rejects(
+      () => router.execute('read_page', { tabId: 40 }),
+      /content script blocked on fresh tab 40 .*On click.*On all sites/i,
+    );
+    assert.equal(sendCount, 2, 'must fail fast after 1 quick retry instead of full backoff loop on fresh tab');
+    const ctx = await router.execute('tabs_context', {});
+    assert.equal(ctx.siteAccessRestricted, true);
+    assert.match(ctx.siteAccessHint, /On all sites/);
+  } finally {
+    globalThis.chrome = prevChrome;
+  }
+});

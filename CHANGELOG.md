@@ -11,6 +11,14 @@
 
 ---
 
+## 0.9.2 / l25 — 2026-12-12
+
+**连接稳健性修复：根治 `navigate` 假完成竞态与休眠标签 `Receiving end does not exist` 报错**
+
+- **修复 `waitForTabLoad` 假完成竞态（`kernel/control/background/router.js`）**：`navigate`（含 `back` / `forward`）更新标签 URL 时显式传入 `expectNewLoad` 与 `previousUrl`，不再因旧页面尚未切换 `status === 'complete'` 而提前 `0ms` 返回，彻底消除紧随其后的 `read_page` / `wait` 撞上未就绪渲染进程报错。
+- **自动唤醒休眠标签与瞬态断连重试（`kernel/control/background/router.js`）**：`pageMessage` 新增 `wakeOrWaitTab` 与 `isTransientDisconnectError` 退避重试——命中 Chrome 内存节省程序休眠的 `tab.discarded` 标签时自动后台静默 `reload` 并等待加载完成，命中 `status === 'loading'` 时自动等载完再发送消息；补充识别 Chrome 应用商店不可注入页面，并在 `chrome.permissions` 仍返回 `<all_urls>` 的真实 Chrome「点击时（On click）」扣留权限场景下，通过新开/新导航标签快速识别并精确提示改为「在所有网站上（On all sites）」。
+- **新增 4 项独立隔离回归测试（`tests/reliability-fixes.test.mjs`）**：覆盖休眠标签自动唤醒、`navigate` 真加载等待竞态与两类「On click」网站权限受限诊断。
+
 ## 0.9.1 / l24 — 2026-12-12
 
 **稳定性和容错升级：修复字符串 `ref="ref=N"` 误报、跨标签排队雪崩超时与多浏览器猜名诱导**
