@@ -15,6 +15,7 @@
  */
 
 const PROTOCOL_VERSION = '1.3';
+const USER_CANCELED_REASON = 'canceled_by_user'; /* Cancel on Chrome's "started debugging this browser" infobar */
 const DEFAULT_COMMAND_TIMEOUT_MS = 10000;
 const MAX_BUFFER = 200;
 const MAX_BASE64_CHARS = 1_200_000; // ~900KB binary
@@ -22,6 +23,7 @@ const MAX_BASE64_CHARS = 1_200_000; // ~900KB binary
 export function createDebuggerManager() {
   /** @type {Map<number, {attached: boolean, attaching: Promise<void>|null, enabled: Set<string>, muted: boolean|null}>} */
   const tabs = new Map();
+  const userCancelHandlers = new Set();
   const consoleBuffers = new Map(); // tabId -> ring array
   const networkBuffers = new Map(); // tabId -> ring array
 
@@ -122,6 +124,9 @@ export function createDebuggerManager() {
       if (e) {
         e.attached = false;
         e.enabled.clear();
+      }
+      if (reason === USER_CANCELED_REASON && source.tabId != null) {
+        for (const handler of userCancelHandlers) handler(source.tabId);
       }
     });
     chrome.debugger.onEvent.addListener((source, method, params) => {
@@ -310,6 +315,11 @@ export function createDebuggerManager() {
     }
   }
 
+  /** The user pressed Cancel on Chrome's debugging infobar for a tab. */
+  function onUserCancel(handler) {
+    userCancelHandlers.add(handler);
+  }
+
   /** Drop all per-tab state (init scripts, buffers) once the tab is gone. */
   function forget(tabId) {
     tabs.delete(tabId);
@@ -331,6 +341,7 @@ export function createDebuggerManager() {
     setFocusEmulation,
     addInitScript,
     forget,
+    onUserCancel,
     muteForControl,
     restoreMute,
     screenshot,
