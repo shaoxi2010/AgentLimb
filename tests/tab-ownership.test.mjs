@@ -239,3 +239,36 @@ test('a hand-back sent during the service-worker cold start is not undone by the
     globalThis.chrome = prev;
   }
 });
+
+test('Cancel on Chrome\'s debugging infobar becomes a takeover instead of being silently re-attached', async () => {
+  const { createDebuggerManager } = await import('../kernel/control/background/debugger.js');
+  const prev = globalThis.chrome;
+  const { messages } = installChrome();
+  let detachListener;
+  const baseChrome = globalThis.chrome;
+  globalThis.chrome = {
+    ...baseChrome,
+    runtime: {},
+    debugger: {
+      attach: (_t, _v, cb) => cb(),
+      detach: (_t, cb) => cb(),
+      sendCommand: (_t, _m, _p, cb) => cb({}),
+      onDetach: { addListener: (fn) => { detachListener = fn; } },
+      onEvent: { addListener() {} },
+    },
+  };
+  try {
+    const dbg = createDebuggerManager();
+    const router = createRouter({ debugger: dbg, ownership: createTabOwnership({ storage: null }) });
+    const { tab } = await router.execute('tab_new', { url: 'https://example.com', initScript: 'x' });
+    messages.length = 0;
+    detachListener({ tabId: tab.id }, 'canceled_by_user');
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+    await assert.rejects(() => router.execute('read_page', { tabId: tab.id }), /user took over/);
+    assert.ok(messages.some(([id, m]) => id === tab.id && m.type === 'AGENTLIMB_GUARD' && m.human === true));
+    detachListener({ tabId: tab.id }, 'target_closed'); // other reasons are not a takeover
+  } finally {
+    globalThis.chrome = prev;
+  }
+});

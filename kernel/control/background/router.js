@@ -126,6 +126,10 @@ export function createRouter({
     ownership.adopt(tab.id);
     if (agentOperating) void pushGuard(tab.id);
   });
+  // Cancel on Chrome's own "started debugging" infobar is the user's native takeover gesture.
+  dbg.onUserCancel?.((tabId) => {
+    if (ownership.enforce) void setHumanControl(tabId, true);
+  });
   chrome.tabs.onRemoved?.addListener((tabId) => {
     ownership.release(tabId);
     dbg.forget?.(tabId);
@@ -145,6 +149,12 @@ export function createRouter({
     if (!tab) return;
     const state = await guardStateFor(tab);
     chrome.tabs.sendMessage(tabId, { type: 'AGENTLIMB_GUARD', ...state }, { frameId: 0 }).catch(() => {});
+  }
+
+  async function setHumanControl(tabId, on) {
+    if (tabId == null) return;
+    await ownership.setHuman(tabId, Boolean(on));
+    await pushGuard(tabId);
   }
 
   /** Mark agent-originated CDP input so the page guard lets it through and only blocks the user's. */
@@ -983,11 +993,7 @@ export function createRouter({
       for (const tab of await chrome.tabs.query({})) if (await ownership.isOwned(tab)) pushes.push(pushGuard(tab.id));
       await Promise.all(pushes);
     },
-    async setHumanControl(tabId, on) {
-      if (tabId == null) return;
-      await ownership.setHuman(tabId, Boolean(on));
-      await pushGuard(tabId);
-    },
+    setHumanControl,
     stopDriving(tabId) {
       driving.delete(tabId);
       if (tabId != null) {
