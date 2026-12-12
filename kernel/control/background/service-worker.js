@@ -31,6 +31,7 @@ function bootstrap() {
       if (!snapshot.operating && !snapshot.busy) router.stopAllDriving();
     },
     onToolCall: async ({ tool, args, timeoutMs }) => {
+      void router.setOperating(true);
       return Promise.race([
         router.execute(tool, args),
         new Promise((_, reject) =>
@@ -79,6 +80,7 @@ function bootstrap() {
   /** Tab-group hourglass = "the agent is doing something right now" (extension icon stays clean). */
   function setBusy(on, operating = on) {
     void marker.setBusy(on, operating);
+    void router.setOperating(operating);
   }
 
   function setPanelBehavior() {    chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: false }).catch(() => {});
@@ -199,6 +201,14 @@ function bootstrap() {
 
       case MESSAGE_TYPES.SET_BROWSER_LABEL:
         return bridge.setBrowserLabel(message.label);
+
+      case 'AGENTLIMB_GUARD_QUERY':
+        return { ok: true, ...(await router.guardState(sender?.tab?.id)) };
+
+      case 'AGENTLIMB_TAKEOVER':
+      case 'AGENTLIMB_RELEASE':
+        await router.setHumanControl(sender?.tab?.id, message.type === 'AGENTLIMB_TAKEOVER');
+        return { ok: true };
 
       default:
         return { ok: false, error: `unknown message: ${message.type || '(empty)'}` };
