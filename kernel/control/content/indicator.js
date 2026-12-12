@@ -76,6 +76,113 @@
     (document.head || document.documentElement).appendChild(style);
   }
 
+
+  // ── input guard: the user's own clicks/keys are blocked while the agent works, until they take over ──
+  const guard = { locked: false, human: false, agentInputUntil: 0 };
+  const GUARDED_EVENTS = [
+    'keydown', 'keyup', 'keypress', 'paste', 'cut', 'drop',
+    'mousedown', 'mouseup', 'click', 'dblclick', 'auxclick', 'contextmenu', 'pointerdown', 'pointerup',
+  ];
+  const AGENT_INPUT_MAX_MS = 5000;
+  const AGENT_INPUT_GRACE_MS = 50;
+  const TEXT = navigator.language.startsWith('zh')
+    ? { locked: 'AgentLimb 正在操作此页，你的输入已暂停', take: '接管', human: '你已接管此页，AI 已暂停', give: '交还给 AI' }
+    : { locked: 'AgentLimb is working on this page — your input is paused', take: 'Take over', human: 'You have control — the AI is paused', give: 'Hand back' };
+  let guardHost = null;
+  let guardLabel = null;
+  let guardButton = null;
+
+  function ensureGuardBanner() {
+    if (guardHost && guardHost.isConnected) return guardHost;
+    guardHost = document.createElement('div');
+    guardHost.id = 'agentlimb-guard';
+    const shadow = guardHost.attachShadow({ mode: 'open' });
+    shadow.innerHTML = `
+      <style>
+        .bar { position: fixed; top: 8px; left: 50%; transform: translateX(-50%); z-index: 2147483647;
+          display: flex; gap: 10px; align-items: center; padding: 6px 8px 6px 14px; border-radius: 999px;
+          font: 13px/1.2 system-ui, sans-serif; color: #fff; background: rgba(217, 119, 87, 0.96);
+          box-shadow: 0 2px 10px rgba(0,0,0,0.3); }
+        .bar.human { background: rgba(46, 125, 50, 0.96); }
+        button { all: unset; cursor: pointer; padding: 4px 12px; border-radius: 999px; font-weight: 600;
+          color: #333; background: #fff; }
+      </style>
+      <div class="bar"><span class="label"></span><button type="button"></button></div>`;
+    guardLabel = shadow.querySelector('.label');
+    guardButton = shadow.querySelector('button');
+    guardButton.addEventListener('click', async () => {
+      const wasHuman = guard.human;
+      const reply = await chrome.runtime.sendMessage({ type: wasHuman ? 'AGENTLIMB_RELEASE' : 'AGENTLIMB_TAKEOVER' }).catch(() => null);
+      if (reply?.ok) applyGuard({ locked: wasHuman, human: !wasHuman });
+    });
+    document.documentElement.appendChild(guardHost);
+    return guardHost;
+  }
+
+  function applyGuard({ locked = false, human = false } = {}) {
+    guard.locked = locked;
+    guard.human = human;
+    if (!locked && !human) {
+      if (guardHost) guardHost.remove();
+      return;
+    }
+    const host = ensureGuardBanner();
+    if (!host.isConnected) document.documentElement.appendChild(host);
+    guardLabel.textContent = human ? TEXT.human : TEXT.locked;
+    guardButton.textContent = human ? TEXT.give : TEXT.take;
+    host.shadowRoot.querySelector('.bar').classList.toggle('human', human);
+  }
+
+  // Fail open whenever the user could not reach the takeover button: banner gone, or a modal dialog makes it inert.
+  function takeoverReachable() {
+    if (document.querySelector('dialog:modal')) return false;
+    if (guardHost && !guardHost.isConnected) document.documentElement.appendChild(guardHost);
+    return Boolean(guardHost?.isConnected);
+  }
+
+  function blockUserInput(event) {
+    if (!guard.locked || !event.isTrusted || Date.now() < guard.agentInputUntil) return;
+    if (guardHost && event.composedPath().includes(guardHost)) return;
+    if (!takeoverReachable()) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+
+  // IME composition cannot be cancelled by preventDefault: snapshot the field and roll the committed text back.
+  let compositionRollback = null;
+
+  function snapshotField(event) {
+    if (!guard.locked || !event.isTrusted || Date.now() < guard.agentInputUntil) return;
+    const field = event.target?.closest?.('input, textarea, [contenteditable]:not([contenteditable="false"])') || event.target;
+    const isFormField = 'value' in field;
+    compositionRollback = { field, isFormField, content: isFormField ? field.value : field.innerHTML };
+  }
+
+  // Chrome fires the IME's compositionend with isTrusted=false, so only the trusted compositionstart snapshot gates this.
+  function rollbackField() {
+    const saved = compositionRollback;
+    compositionRollback = null;
+    if (!saved) return;
+    queueMicrotask(() => {
+      if (saved.isFormField) saved.field.value = saved.content;
+      else saved.field.innerHTML = saved.content;
+      saved.field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  }
+
+  function setAgentInput(open) {
+    if (open) compositionRollback = null; // never roll back text the agent is writing
+    guard.agentInputUntil = Date.now() + (open ? AGENT_INPUT_MAX_MS : AGENT_INPUT_GRACE_MS);
+  }
+
+  if (!window.__agentlimbGuardInstalled) {
+    window.__agentlimbGuardInstalled = true;
+    for (const name of GUARDED_EVENTS) window.addEventListener(name, blockUserInput, true);
+    window.addEventListener('compositionstart', snapshotField, true);
+    window.addEventListener('compositionend', rollbackField, true);
+    chrome.runtime.sendMessage({ type: 'AGENTLIMB_GUARD_QUERY' }).then((state) => state?.ok && applyGuard(state)).catch(() => {});
+  }
+
   // ── SW messages ────────────────────────────────────────────────────────────
   let handler = null;
   if (window.__agentlimbIndicatorHandler) {
@@ -91,6 +198,12 @@
         break;
       case 'AGENTLIMB_MOVE_CURSOR':
         moveCursor(message.x, message.y);
+        break;
+      case 'AGENTLIMB_GUARD':
+        applyGuard(message);
+        break;
+      case 'AGENTLIMB_AGENT_INPUT':
+        setAgentInput(message.open === true);
         break;
       default:
         return undefined;
