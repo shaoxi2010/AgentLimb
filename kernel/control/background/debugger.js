@@ -28,7 +28,7 @@ export function createDebuggerManager() {
   function entry(tabId) {
     let e = tabs.get(tabId);
     if (!e) {
-      e = { attached: false, attaching: null, enabled: new Set(), muted: null };
+      e = { attached: false, attaching: null, enabled: new Set(), muted: null, initScripts: [] };
       tabs.set(tabId, e);
     }
     return e;
@@ -85,6 +85,7 @@ export function createDebuggerManager() {
         send(tabId, 'Runtime.enable', {}, 5000).catch(() => {}),
         send(tabId, 'Network.enable', { maxPostDataSize: 65536 }, 5000).catch(() => {}),
       ]);
+      await replayInitScripts(tabId);
     })().finally(() => {
       e.attaching = null;
     });
@@ -295,6 +296,27 @@ export function createDebuggerManager() {
     return items.slice(-limit);
   }
 
+  /** Run `source` before any page script on every navigation of this tab (like Playwright addInitScript). */
+  async function addInitScript(tabId, source) {
+    await attach(tabId); // a first attach replays earlier scripts, so queue ours only afterwards
+    entry(tabId).initScripts.push(source);
+    await rawSend(tabId, 'Page.addScriptToEvaluateOnNewDocument', { source });
+  }
+
+  /** A fresh debugger session forgets registered init scripts; replay them. */
+  async function replayInitScripts(tabId) {
+    for (const source of entry(tabId).initScripts) {
+      await rawSend(tabId, 'Page.addScriptToEvaluateOnNewDocument', { source }).catch(() => {});
+    }
+  }
+
+  /** Drop all per-tab state (init scripts, buffers) once the tab is gone. */
+  function forget(tabId) {
+    tabs.delete(tabId);
+    consoleBuffers.delete(tabId);
+    networkBuffers.delete(tabId);
+  }
+
   function status() {
     const attached = [];
     for (const [tabId, e] of tabs) if (e.attached) attached.push(tabId);
@@ -307,6 +329,8 @@ export function createDebuggerManager() {
     send,
     isAttached,
     setFocusEmulation,
+    addInitScript,
+    forget,
     muteForControl,
     restoreMute,
     screenshot,
