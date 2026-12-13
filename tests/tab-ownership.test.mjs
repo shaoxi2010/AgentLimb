@@ -24,6 +24,7 @@ function installChrome() {
         return { ...tab };
       },
       group: async ({ tabIds }) => { for (const id of tabIds) tabs.get(id).groupId = 7; return 7; },
+      ungroup: async (id) => { tabs.get(id).groupId = -1; },
       remove: async (id) => { tabs.delete(id); },
       sendMessage: async (id, msg) => { messages.push([id, msg]); return { ok: true, tree: '', count: 0 }; },
     },
@@ -240,7 +241,7 @@ test('a hand-back sent during the service-worker cold start is not undone by the
   }
 });
 
-test('Cancel on Chrome\'s debugging infobar becomes a takeover instead of being silently re-attached', async () => {
+test('Cancel on Chrome\'s debugging infobar reclaims the tab from the agent instead of being silently re-attached', async () => {
   const { createDebuggerManager } = await import('../kernel/control/background/debugger.js');
   const prev = globalThis.chrome;
   const { messages } = installChrome();
@@ -261,13 +262,16 @@ test('Cancel on Chrome\'s debugging infobar becomes a takeover instead of being 
     const dbg = createDebuggerManager();
     const router = createRouter({ debugger: dbg, ownership: createTabOwnership({ storage: null }) });
     const { tab } = await router.execute('tab_new', { url: 'https://example.com', initScript: 'x' });
+    detachListener({ tabId: tab.id }, 'target_closed'); // other reasons are not a reclaim
+    await new Promise((r) => setTimeout(r, 0));
+    await router.execute('read_page', { tabId: tab.id });
     messages.length = 0;
     detachListener({ tabId: tab.id }, 'canceled_by_user');
     await new Promise((r) => setTimeout(r, 0));
     await new Promise((r) => setTimeout(r, 0));
-    await assert.rejects(() => router.execute('read_page', { tabId: tab.id }), /user took over/);
-    assert.ok(messages.some(([id, m]) => id === tab.id && m.type === 'AGENTLIMB_GUARD' && m.human === true));
-    detachListener({ tabId: tab.id }, 'target_closed'); // other reasons are not a takeover
+    await assert.rejects(() => router.execute('read_page', { tabId: tab.id }), /belongs to the user/);
+    assert.ok(messages.some(([id, m]) => id === tab.id && m.type === 'AGENTLIMB_HIDE_INDICATOR'));
+    assert.ok(messages.some(([id, m]) => id === tab.id && m.type === 'AGENTLIMB_GUARD' && !m.locked && !m.human));
   } finally {
     globalThis.chrome = prev;
   }

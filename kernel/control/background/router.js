@@ -126,12 +126,13 @@ export function createRouter({
     ownership.adopt(tab.id);
     if (agentOperating) void pushGuard(tab.id);
   });
-  // Cancel on Chrome's own "started debugging" infobar is the user's native takeover gesture.
+  // Cancel on Chrome's own "started debugging" infobar means the user wants the tab back for good.
   dbg.onUserCancel?.((tabId) => {
-    if (ownership.enforce) void setHumanControl(tabId, true);
+    if (ownership.enforce) void reclaimTab(tabId);
   });
   chrome.tabs.onRemoved?.addListener((tabId) => {
     ownership.release(tabId);
+    isolatedWorlds.delete(tabId);
     dbg.forget?.(tabId);
   });
 
@@ -154,6 +155,24 @@ export function createRouter({
   async function setHumanControl(tabId, on) {
     if (tabId == null) return;
     await ownership.setHuman(tabId, Boolean(on));
+    await pushGuard(tabId);
+  }
+
+  /**
+   * Take a tab back from the agent entirely: ownership, group, debugger state, indicator and guard.
+   * Locked as human first so no concurrent call can drive it while the group is being left.
+   */
+  async function reclaimTab(tabId) {
+    await ownership.setHuman(tabId, true);
+    driving.delete(tabId);
+    freshSessionTabs.delete(tabId);
+    isolatedWorlds.delete(tabId);
+    if (agentTabId === tabId) agentTabId = null;
+    dbg.restoreMute?.(tabId);
+    dbg.forget?.(tabId);
+    chrome.tabs.sendMessage(tabId, { type: 'AGENTLIMB_HIDE_INDICATOR' }, { frameId: 0 }).catch(() => {});
+    const left = await chrome.tabs.ungroup?.(tabId).then(() => true, () => false);
+    if (left !== false) ownership.release(tabId); // still grouped (e.g. tab strip busy): stay human-locked
     await pushGuard(tabId);
   }
 

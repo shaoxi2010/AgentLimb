@@ -652,6 +652,7 @@ test('router falls back to CDP isolated world on pre-reload tab when content scr
 
   try {
     const router = createRouter({
+      ownership: createTabOwnership({ enforce: false }),
       debugger: fakeDebugger,
       pageMessageTimeoutMs: 3000,
       loadAxScript: async () => '// ax-script-body',
