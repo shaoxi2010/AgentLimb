@@ -30,7 +30,7 @@ export function createDebuggerManager() {
   function entry(tabId) {
     let e = tabs.get(tabId);
     if (!e) {
-      e = { attached: false, attaching: null, enabled: new Set(), muted: null, initScripts: [] };
+      e = { attached: false, attaching: null, enabled: new Set(), muted: null, initScripts: [], focusEmulation: false };
       tabs.set(tabId, e);
     }
     return e;
@@ -88,6 +88,7 @@ export function createDebuggerManager() {
         send(tabId, 'Network.enable', { maxPostDataSize: 65536 }, 5000).catch(() => {}),
       ]);
       await replayInitScripts(tabId);
+      if (e.focusEmulation) await send(tabId, 'Emulation.setFocusEmulationEnabled', { enabled: true }, 5000).catch(() => {});
     })().finally(() => {
       e.attaching = null;
     });
@@ -238,7 +239,16 @@ export function createDebuggerManager() {
   }
 
   // ── focus emulation (background-tab control) ───────────────────────────────
+  /**
+   * Focus emulation makes a hidden tab report visible+focused. It is one per-tab switch shared by every
+   * caller (input prep, tab_new keepRendering, takeover): the LAST call wins, so owners must set it
+   * explicitly rather than assume. The wanted state is remembered and replayed on every re-attach because
+   * Chrome drops it whenever the debugger detaches; turning it off never re-attaches a detached tab.
+   */
   async function setFocusEmulation(tabId, on) {
+    const e = entry(tabId);
+    e.focusEmulation = Boolean(on);
+    if (!on && !e.attached && !e.attaching) return; // Chrome already dropped it; don't re-attach just to turn it off
     await send(tabId, 'Emulation.setFocusEmulationEnabled', { enabled: on }).catch(() => {});
   }
 

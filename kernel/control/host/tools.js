@@ -29,6 +29,7 @@ export const HOST_TOOLS = [
       properties: {
         url: { type: 'string', description: 'URL to open. Defaults to about:blank.' },
         active: { type: 'boolean', description: 'Bring the new tab to front. Default: false.' },
+        keepRendering: { type: 'boolean', description: 'Keep the tab rendering and loaded while it is in the background, covered or minimized (focus emulation + no auto-discard). Default: false. Opt in for tabs a page-state-sensitive workflow must read while hidden; it makes the page report visible and focused (read receipts, autoplay) and shows the debugging bar from the start.' },
         initScript: { type: 'string', description: 'JavaScript to run in the new tab BEFORE any page script, on every navigation of that tab (like Playwright addInitScript). Max 64KB. http(s)/file urls only.' },
         browser: { type: 'string', description: 'Optional exact browser profile id or label from tabs_context/ping. Omit on first call — never guess.' },
       },

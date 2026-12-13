@@ -276,3 +276,91 @@ test('Cancel on Chrome\'s debugging infobar reclaims the tab from the agent inst
     globalThis.chrome = prev;
   }
 });
+
+test('debugger replays focus emulation after a re-attach, and stops once turned off', async () => {
+  const { createDebuggerManager } = await import('../kernel/control/background/debugger.js');
+  const prev = globalThis.chrome;
+  const focus = [];
+  globalThis.chrome = {
+    runtime: {},
+    debugger: {
+      attach: (_t, _v, cb) => cb(),
+      detach: (_t, cb) => cb(),
+      sendCommand: (_t, method, params, cb) => {
+        if (method === 'Emulation.setFocusEmulationEnabled') focus.push(params.enabled);
+        cb({});
+      },
+      onDetach: { addListener() {} },
+      onEvent: { addListener() {} },
+    },
+  };
+  try {
+    const dbg = createDebuggerManager();
+    await dbg.setFocusEmulation(5, true);
+    await dbg.detach(5);
+    focus.length = 0;
+    await dbg.attach(5);
+    assert.deepEqual(focus, [true], 'replayed after re-attach');
+    await dbg.setFocusEmulation(5, false);
+    await dbg.detach(5);
+    focus.length = 0;
+    await dbg.attach(5);
+    assert.deepEqual(focus, [], 'not replayed once disabled');
+  } finally {
+    globalThis.chrome = prev;
+  }
+});
+
+test('tab_new leaves tabs untouched by default; keepRendering opt-in is released on takeover', async () => {
+  const prev = globalThis.chrome;
+  installChrome();
+  const focus = [];
+  const discardable = [];
+  const origUpdate = chrome.tabs.update;
+  chrome.tabs.update = async (id, patch) => { if ('autoDiscardable' in patch) discardable.push([id, patch.autoDiscardable]); return origUpdate(id, patch); };
+  try {
+    const dbg = { status: () => ({}), setFocusEmulation: async (id, on) => { focus.push([id, on]); } };
+    const router = createRouter({ debugger: dbg, ownership: createTabOwnership({ storage: null }) });
+    const plain = await router.execute('tab_new', { url: 'https://example.org' });
+    assert.deepEqual(focus, []);
+    assert.deepEqual(discardable, []);
+    await router.setHumanControl(plain.tab.id, true);
+    assert.deepEqual(focus, [[plain.tab.id, false]], 'only ever switched off, e.g. input prep may have enabled it');
+    assert.deepEqual(discardable, []);
+    focus.length = 0;
+
+    const { tab } = await router.execute('tab_new', { url: 'https://example.com', keepRendering: true });
+    assert.deepEqual(focus, [[tab.id, true]]);
+    assert.deepEqual(discardable, [[tab.id, false]]);
+
+    await router.setHumanControl(tab.id, true);
+    await router.setHumanControl(tab.id, false);
+    assert.deepEqual(focus.slice(1), [[tab.id, false], [tab.id, false], [tab.id, true]], 'the user gets a normal tab while in control');
+    assert.deepEqual(discardable.slice(1), [[tab.id, true], [tab.id, false]]);
+  } finally {
+    globalThis.chrome = prev;
+  }
+});
+
+test('turning focus emulation off on a detached tab does not re-attach the debugger', async () => {
+  const { createDebuggerManager } = await import('../kernel/control/background/debugger.js');
+  const prev = globalThis.chrome;
+  let attaches = 0;
+  globalThis.chrome = {
+    runtime: {},
+    debugger: {
+      attach: (_t, _v, cb) => { attaches++; cb(); },
+      detach: (_t, cb) => cb(),
+      sendCommand: (_t, _m, _p, cb) => cb({}),
+      onDetach: { addListener() {} },
+      onEvent: { addListener() {} },
+    },
+  };
+  try {
+    const dbg = createDebuggerManager();
+    await dbg.setFocusEmulation(9, false);
+    assert.equal(attaches, 0);
+  } finally {
+    globalThis.chrome = prev;
+  }
+});

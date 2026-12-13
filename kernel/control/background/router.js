@@ -61,6 +61,8 @@ export function createRouter({
   const driving = new Set();
   /** Tabs created or navigated in this session (not stale pre-reload tabs). */
   const freshSessionTabs = new Set();
+  /** Agent tabs kept rendering while Chrome considers them hidden (background, covered or minimized window). */
+  const keepRenderingTabs = new Set();
   /** Fallback CDP isolated worlds for pre-reload tabs that lack static content scripts. */
   const isolatedWorlds = new Map();
   let axScriptPromise = null;
@@ -98,6 +100,24 @@ export function createRouter({
     return tab;
   }
 
+  /**
+   * tab_new({ keepRendering: true }) is opt-in: focus emulation keeps rAF/timers/IntersectionObserver running while the
+   * tab is hidden, autoDiscardable:false keeps it loaded. Both are released on takeover and reclaim and restored on hand-back.
+   * Other callers of dbg.setFocusEmulation (prepareForInput) share the same per-tab switch, see debugger.js.
+   */
+  async function applyKeepRendering(tabId, on) {
+    await Promise.all([
+      dbg.setFocusEmulation?.(tabId, on),
+      chrome.tabs.update?.(tabId, { autoDiscardable: !on }),
+    ].map((task) => Promise.resolve(task).catch(() => {})));
+  }
+
+  async function setKeepRendering(tabId, on) {
+    if (on) keepRenderingTabs.add(tabId);
+    else keepRenderingTabs.delete(tabId);
+    await applyKeepRendering(tabId, on);
+  }
+
   /** Open in the background (no focus stealing). With an initScript the tab starts blank so the script is registered before the first navigation. */
   async function createAgentTab(url, bringToFront, initScript) {
     const blankFirst = Boolean(initScript) && INJECTABLE.test(url);
@@ -133,6 +153,7 @@ export function createRouter({
   chrome.tabs.onRemoved?.addListener((tabId) => {
     ownership.release(tabId);
     isolatedWorlds.delete(tabId);
+    keepRenderingTabs.delete(tabId);
     dbg.forget?.(tabId);
   });
 
@@ -155,6 +176,9 @@ export function createRouter({
   async function setHumanControl(tabId, on) {
     if (tabId == null) return;
     await ownership.setHuman(tabId, Boolean(on));
+    // The user gets an ordinary tab while in control, whoever enabled focus emulation (keepRendering or input prep).
+    if (on) await Promise.resolve(dbg.setFocusEmulation?.(tabId, false)).catch(() => {});
+    if (keepRenderingTabs.has(tabId)) await applyKeepRendering(tabId, !on);
     await pushGuard(tabId);
   }
 
@@ -167,6 +191,8 @@ export function createRouter({
     driving.delete(tabId);
     freshSessionTabs.delete(tabId);
     isolatedWorlds.delete(tabId);
+    keepRenderingTabs.delete(tabId);
+    Promise.resolve(chrome.tabs.update?.(tabId, { autoDiscardable: true })).catch(() => {});
     if (agentTabId === tabId) agentTabId = null;
     dbg.restoreMute?.(tabId);
     dbg.forget?.(tabId);
@@ -589,7 +615,7 @@ export function createRouter({
       };
     },
 
-    async tab_new({ url, active = false, initScript } = {}) {
+    async tab_new({ url, active = false, initScript, keepRendering = false } = {}) {
       assertInitScript(initScript);
       let targetUrl = url || 'about:blank';
       if (targetUrl !== 'about:blank' && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(targetUrl)) {
@@ -598,6 +624,10 @@ export function createRouter({
       if (initScript && !INJECTABLE.test(targetUrl)) throw new Error('initScript needs an http(s) or file url');
       const created = await createAgentTab(targetUrl, active === true, initScript);
       ownership.adopt(created.id);
+      if (keepRendering === true) {
+        await setKeepRendering(created.id, true);
+        if (ownership.enforce && (ownership.isHuman(created.id) || !(await ownership.isOwned(created)))) throw new Error('the user took this tab back while it was opening');
+      }
       if (ownership.enforce) void pushGuard(created.id);
       // Mark only AI-created tabs. Never regroup the user's existing tabs.
       // While the agent works the group is titled "⏳ AgentLimb" (see service-worker
@@ -624,6 +654,7 @@ export function createRouter({
       driving.delete(tabId);
       freshSessionTabs.delete(tabId);
       isolatedWorlds.delete(tabId);
+      keepRenderingTabs.delete(tabId);
       if (agentTabId === tabId) agentTabId = null;
       return { ok: true, closed: tabId };
     },
