@@ -48,8 +48,10 @@ function installChrome() {
   return { tabs, groups, calls, messages };
 }
 
+const FAST_PAUSE = { limitMs: 400, sliceMs: 40 };
+
 function makeRouter() {
-  return createRouter({ debugger: { status: () => ({}) }, ownership: createTabOwnership({ storage: null }) });
+  return createRouter({ humanPause: FAST_PAUSE, debugger: { status: () => ({}) }, ownership: createTabOwnership({ storage: null }) });
 }
 
 test('the user\'s own tab is never read, driven, closed or used as a fallback', async () => {
@@ -117,7 +119,7 @@ test('the user\'s input on agent tabs is locked while it operates, and a takeove
 
     await router.setHumanControl(tab.id, true);
     assert.deepEqual({ locked: guardFor(tab.id).locked, human: guardFor(tab.id).human }, { locked: false, human: true });
-    await assert.rejects(() => router.execute('read_page', { tabId: tab.id }), /user took over/);
+    await assert.rejects(() => router.execute('read_page', { tabId: tab.id }), /TAB_PAUSED_BY_USER/);
 
     await router.setHumanControl(tab.id, false);
     assert.equal(guardFor(tab.id).locked, true);
@@ -200,9 +202,9 @@ test('a takeover survives a service-worker restart and also protects the tab fro
     const restarted = createTabOwnership({ storage });
     await restarted.loaded;
     assert.equal(restarted.isHuman(tab.id), true);
-    const router2 = createRouter({ debugger: { status: () => ({}) }, ownership: restarted });
-    await assert.rejects(() => router2.execute('read_page', { tabId: tab.id }), /user took over/);
-    await assert.rejects(() => router2.execute('tab_close', { tabId: tab.id }), /user took over/);
+    const router2 = createRouter({ humanPause: FAST_PAUSE, debugger: { status: () => ({}) }, ownership: restarted });
+    await assert.rejects(() => router2.execute('read_page', { tabId: tab.id }), /TAB_PAUSED_BY_USER/);
+    await assert.rejects(() => router2.execute('tab_close', { tabId: tab.id }), /TAB_PAUSED_BY_USER/);
   } finally {
     globalThis.chrome = prev;
   }
@@ -360,6 +362,69 @@ test('turning focus emulation off on a detached tab does not re-attach the debug
     const dbg = createDebuggerManager();
     await dbg.setFocusEmulation(9, false);
     assert.equal(attaches, 0);
+  } finally {
+    globalThis.chrome = prev;
+  }
+});
+
+test('a takeover pauses the agent and resumes on hand-back; it only fails after the limit', async () => {
+  const prev = globalThis.chrome;
+  installChrome();
+  try {
+    const router = createRouter({ humanPause: { limitMs: 300, sliceMs: 120 }, debugger: { status: () => ({}) }, ownership: createTabOwnership({ storage: null }) });
+    const { tab } = await router.execute('tab_new', { url: 'https://example.com' });
+    await router.setHumanControl(tab.id, true);
+
+    const resumed = router.execute('read_page', { tabId: tab.id });
+    setTimeout(() => void router.setHumanControl(tab.id, false), 40);
+    await resumed;
+
+    await router.setHumanControl(tab.id, true);
+    await assert.rejects(() => router.execute('read_page', { tabId: tab.id }), /TAB_PAUSED_BY_USER.*min left/);
+    await new Promise((r) => setTimeout(r, 320));
+    await assert.rejects(() => router.execute('read_page', { tabId: tab.id }), /TAB_TAKEN_OVER.*more than 15 minutes/);
+
+    await router.setHumanControl(tab.id, false);
+    await router.setHumanControl(tab.id, true);
+    const closing = router.execute('tab_close', { tabId: tab.id });
+    setTimeout(() => void router.setHumanControl(tab.id, false), 20);
+    assert.equal((await closing).closed, tab.id);
+  } finally {
+    globalThis.chrome = prev;
+  }
+});
+
+test('Cancel while a call is paused ends the wait at once with the ownership error', async () => {
+  const prev = globalThis.chrome;
+  installChrome();
+  let onCancel;
+  try {
+    const dbg = { status: () => ({}), onUserCancel: (handler) => { onCancel = handler; } };
+    const router = createRouter({ humanPause: { limitMs: 60_000, sliceMs: 5_000 }, debugger: dbg, ownership: createTabOwnership({ storage: null }) });
+    const { tab } = await router.execute('tab_new', { url: 'https://example.com' });
+    await router.setHumanControl(tab.id, true);
+    const startedAt = Date.now();
+    const waiting = router.execute('read_page', { tabId: tab.id });
+    setTimeout(() => onCancel(tab.id), 30);
+    await assert.rejects(() => waiting, /belongs to the user/);
+    assert.ok(Date.now() - startedAt < 1500, 'woken by the reclaim, not by the 5s slice');
+  } finally {
+    globalThis.chrome = prev;
+  }
+});
+
+test('a quick hand-back then re-takeover does not extend one call past its wait budget', async () => {
+  const prev = globalThis.chrome;
+  installChrome();
+  try {
+    const router = createRouter({ humanPause: { limitMs: 60_000, sliceMs: 150 }, debugger: { status: () => ({}) }, ownership: createTabOwnership({ storage: null }) });
+    const { tab } = await router.execute('tab_new', { url: 'https://example.com' });
+    await router.setHumanControl(tab.id, true);
+    const startedAt = Date.now();
+    const waiting = router.execute('read_page', { tabId: tab.id });
+    setTimeout(() => void router.setHumanControl(tab.id, false).then(() => router.setHumanControl(tab.id, true)), 40);
+    await assert.rejects(() => waiting, /TAB_PAUSED_BY_USER/);
+    assert.ok(Date.now() - startedAt < 280, `waited ${Date.now() - startedAt}ms`);
   } finally {
     globalThis.chrome = prev;
   }

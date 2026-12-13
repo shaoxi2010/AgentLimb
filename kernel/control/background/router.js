@@ -45,7 +45,10 @@ import { createTabOwnership } from './tab-ownership.js';
 
 const INJECTABLE = /^(https?|file):/i;
 const MAX_INIT_SCRIPT_CHARS = 64 * 1024;
-const HUMAN_CONTROL = 'the user took over this tab (AgentLimb banner "Take over"). Wait, or ask them to hand it back with the banner button, before driving it again.';
+const HUMAN_PAUSE_LIMIT_MS = 15 * 60 * 1000; // after this long under the user's control the agent gives up
+const HUMAN_PAUSE_SLICE_MS = 20_000; // one tool call waits at most this long (host tool calls time out after 30-60s)
+const humanPaused = (minLeft) => `TAB_PAUSED_BY_USER: the user has taken control of this tab (AgentLimb banner "Take over"), so the agent is paused (${minLeft} min left of 15). Automated wrappers should retry the same call; it resumes as soon as the tab is handed back. Interactive agents may instead wait for the user to say they are done. After a pause, re-read the page before any click/type/key: the user may have changed it.`;
+const HUMAN_TIMEOUT = 'TAB_TAKEN_OVER: the user took over this tab for more than 15 minutes; the agent gave up. Ask them to hand it back with the banner button, or open a new tab.';
 const NO_AGENT_TAB = 'no AgentLimb tab yet: open one with tab_new. The user\'s own tabs are never used.';
 const RESTRICTED_GALLERY = /^https:\/\/(?:chromewebstore\.google\.com|chrome\.google\.com\/webstore)(?:\/|$)/i;
 
@@ -55,6 +58,7 @@ export function createRouter({
   marker = null,
   pageMessageTimeoutMs = 8000,
   loadAxScript = null,
+  humanPause = { limitMs: HUMAN_PAUSE_LIMIT_MS, sliceMs: HUMAN_PAUSE_SLICE_MS },
   ownership = createTabOwnership(),
 }) {
   /** Tabs currently being driven by an agent (for the in-page indicator). */
@@ -63,6 +67,9 @@ export function createRouter({
   const freshSessionTabs = new Set();
   /** Agent tabs kept rendering while Chrome considers them hidden (background, covered or minimized window). */
   const keepRenderingTabs = new Set();
+  /** Takeover bookkeeping: when the user took each tab, and the tool calls paused waiting for the hand-back. */
+  const humanSince = new Map();
+  const handBackWaiters = new Map();
   /** Fallback CDP isolated worlds for pre-reload tabs that lack static content scripts. */
   const isolatedWorlds = new Map();
   let axScriptPromise = null;
@@ -77,7 +84,7 @@ export function createRouter({
 
   // ── helpers ────────────────────────────────────────────────────────────────
   /** Only ever resolves tabs the agent owns; the user's own tabs are rejected, never used as a fallback. */
-  async function resolveTab(tabId) {
+  async function resolveTab(tabId, pauseUntil = Date.now() + humanPause.sliceMs) {
     const id = tabId ?? agentTabId ?? (ownership.enforce ? null : (await chrome.tabs.query({ active: true }))[0]?.id ?? null);
     if (id == null) throw new Error(NO_AGENT_TAB);
     let tab = await chrome.tabs.get(id).catch(() => null);
@@ -86,7 +93,10 @@ export function createRouter({
       throw new Error(tabId == null ? NO_AGENT_TAB : `tab ${tabId} not found`);
     }
     await ownership.assertOwned(tab);
-    if (ownership.isHuman(id)) throw new Error(HUMAN_CONTROL);
+    if (ownership.isHuman(id)) {
+      await pauseWhileHuman(id, pauseUntil);
+      return resolveTab(id, pauseUntil);
+    }
     // A tab created microseconds ago reports url:'' until the navigation
     // commits. Waiting here makes every tool usable right after tab_new.
     if (!tab.url) tab = (await waitForTabUrl(id, { timeoutMs: 4000 })) || tab;
@@ -154,6 +164,7 @@ export function createRouter({
     ownership.release(tabId);
     isolatedWorlds.delete(tabId);
     keepRenderingTabs.delete(tabId);
+    releaseHandBackWaiters(tabId);
     dbg.forget?.(tabId);
   });
 
@@ -173,13 +184,48 @@ export function createRouter({
     chrome.tabs.sendMessage(tabId, { type: 'AGENTLIMB_GUARD', ...state }, { frameId: 0 }).catch(() => {});
   }
 
+  /**
+   * Takeover is a pause, not a failure: sleep until the hand-back (or reclaim/close) wakes us, then let the caller
+   * re-validate. One call never waits past `until`, and the whole takeover gives up after humanPause.limitMs.
+   */
+  async function pauseWhileHuman(tabId, until) {
+    if (!humanSince.has(tabId)) humanSince.set(tabId, Date.now());
+    const deadline = humanSince.get(tabId) + humanPause.limitMs;
+    const end = Math.min(deadline, until);
+    if (ownership.isHuman(tabId) && Date.now() < end) {
+      await new Promise((resolve) => {
+        const waiters = handBackWaiters.get(tabId) || new Set();
+        const wake = () => {
+          clearTimeout(timer);
+          waiters.delete(wake);
+          if (!waiters.size) handBackWaiters.delete(tabId);
+          resolve();
+        };
+        const timer = setTimeout(wake, end - Date.now());
+        waiters.add(wake);
+        handBackWaiters.set(tabId, waiters);
+      });
+    }
+    if (!ownership.isHuman(tabId)) return;
+    if (Date.now() >= deadline) throw new Error(HUMAN_TIMEOUT);
+    if (Date.now() >= until) throw new Error(humanPaused(Math.max(1, Math.ceil((deadline - Date.now()) / 60000))));
+  }
+
+  function releaseHandBackWaiters(tabId) {
+    if (!ownership.isHuman(tabId)) humanSince.delete(tabId);
+    for (const wake of [...(handBackWaiters.get(tabId) || [])]) wake();
+    handBackWaiters.delete(tabId);
+  }
+
   async function setHumanControl(tabId, on) {
     if (tabId == null) return;
     await ownership.setHuman(tabId, Boolean(on));
+    if (on) humanSince.set(tabId, humanSince.get(tabId) ?? Date.now());
     // The user gets an ordinary tab while in control, whoever enabled focus emulation (keepRendering or input prep).
     if (on) await Promise.resolve(dbg.setFocusEmulation?.(tabId, false)).catch(() => {});
     if (keepRenderingTabs.has(tabId)) await applyKeepRendering(tabId, !on);
     await pushGuard(tabId);
+    if (!on) releaseHandBackWaiters(tabId); // wake paused calls only once the tab is fully handed back
   }
 
   /**
@@ -200,6 +246,7 @@ export function createRouter({
     const left = await chrome.tabs.ungroup?.(tabId).then(() => true, () => false);
     if (left !== false) ownership.release(tabId); // still grouped (e.g. tab strip busy): stay human-locked
     await pushGuard(tabId);
+    releaseHandBackWaiters(tabId);
   }
 
   /** Mark agent-originated CDP input so the page guard lets it through and only blocks the user's. */
@@ -648,8 +695,12 @@ export function createRouter({
     },
 
     async tab_close({ tabId }) {
-      await ownership.assertOwned(await chrome.tabs.get(tabId).catch(() => { throw new Error(`tab ${tabId} not found`); }));
-      if (ownership.isHuman(tabId)) throw new Error(HUMAN_CONTROL);
+      const pauseUntil = Date.now() + humanPause.sliceMs;
+      for (;;) {
+        await ownership.assertOwned(await chrome.tabs.get(tabId).catch(() => { throw new Error(`tab ${tabId} not found`); }));
+        if (!ownership.isHuman(tabId)) break;
+        await pauseWhileHuman(tabId, pauseUntil);
+      }
       await chrome.tabs.remove(tabId);
       driving.delete(tabId);
       freshSessionTabs.delete(tabId);
